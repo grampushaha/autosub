@@ -1,5 +1,5 @@
 // Client-side Multi-Clip + Speed (0.5x~10x) + WYSIWYG Canvas 2D Subtitle Compositor
-// + MediaRecorder MP4/WebM Exporter + SRT Generator
+// + Accurate-Duration MediaRecorder MP4/WebM Exporter + SRT Generator
 
 export function fontCssName(file) {
   return 'ASFont_' + String(file || '').replace(/[^a-zA-Z0-9]/g, '_');
@@ -222,7 +222,7 @@ function seekVideoTo(v, sec) {
       clearTimeout(t);
       resolve();
     };
-    const t = setTimeout(fin, 450);
+    const t = setTimeout(fin, 500);
     v.addEventListener('seeked', fin, { once: true });
     try {
       v.currentTime = target;
@@ -245,9 +245,9 @@ export async function exportTimelineInBrowser(
   await document.fonts.ready;
   onProgress(2, 0, 1, '클립 및 오디오 준비 중...');
 
-  // Build sequential timeline plan
+  // Snapshot clips & cues so no live UI mutation can affect an in-progress export
   let totalDur = 0;
-  const plan = clips.map((clip) => {
+  const plan = clips.map((clip, idx) => {
     const spd = Math.max(0.5, Math.min(10.0, Number(clip.speed) || 1));
     const srcStart = Math.max(0, Number(clip.srcStart) || 0);
     const srcEnd = Math.max(srcStart + 0.05, Number(clip.srcEnd) || srcStart + 1);
@@ -255,10 +255,10 @@ export async function exportTimelineInBrowser(
     const tlStart = totalDur;
     const tlEnd = tlStart + outDur;
     totalDur = tlEnd;
-    return { clip, spd, srcStart, srcEnd, outDur, tlStart, tlEnd };
+    return { idx, clip: { ...clip }, spd, srcStart, srcEnd, outDur, tlStart, tlEnd };
   });
 
-  // Output resolution
+  // Output resolution (even integers required by H.264/avc1)
   let outW = width || 720;
   let outH = height || 1280;
   if (quality === '720p' && Math.min(outW, outH) > 720) {
@@ -274,23 +274,42 @@ export async function exportTimelineInBrowser(
     outH = Math.floor(outH / 2) * 2;
   }
 
-  // Preload one hidden <video> per unique mediaId
-  const videoEls = new Map();
-  const tempUrls = [];
+  // Create shared blob URLs per unique mediaId, plus pre-positioned <video> per clip (up to 16 clips)
+  // so clip transitions have ZERO seek delay and video/audio durations match identically!
+  const mediaBlobUrls = new Map();
+  const clipVideoEls = [];
+  const sharedVideoPool = new Map();
+  const usePerClipEl = plan.length <= 16;
+
   try {
     for (const item of plan) {
-      if (!videoEls.has(item.clip.mediaId)) {
+      if (!mediaBlobUrls.has(item.clip.mediaId)) {
         const m = mediaMap.get(item.clip.mediaId);
         if (!m?.blob) throw new Error('영상 원본 데이터를 찾을 수 없습니다.');
-        const u = URL.createObjectURL(m.blob);
-        tempUrls.push(u);
-        const vel = await loadVideoElement(u);
-        videoEls.set(item.clip.mediaId, vel);
+        mediaBlobUrls.set(item.clip.mediaId, URL.createObjectURL(m.blob));
       }
     }
 
-    // Pre-render unified speed-adjusted master audio buffer
-    onProgress(5, 0, totalDur, '통합 오디오 트랙 생성 중...');
+    onProgress(4, 0, totalDur, '클립 프레임 사전 준비 중...');
+    if (usePerClipEl) {
+      for (const item of plan) {
+        const vel = await loadVideoElement(mediaBlobUrls.get(item.clip.mediaId));
+        await seekVideoTo(vel, item.srcStart);
+        clipVideoEls.push(vel);
+      }
+    } else {
+      for (const [mid, url] of mediaBlobUrls.entries()) {
+        const vel = await loadVideoElement(url);
+        sharedVideoPool.set(mid, vel);
+      }
+      await seekVideoTo(sharedVideoPool.get(plan[0].clip.mediaId), plan[0].srcStart);
+    }
+
+    const getVidForItem = (item) =>
+      usePerClipEl ? clipVideoEls[item.idx] : sharedVideoPool.get(item.clip.mediaId);
+
+    // Pre-render unified speed-adjusted master audio buffer (exact length = totalDur)
+    onProgress(7, 0, totalDur, '통합 오디오 트랙 생성 중...');
     const masterAudioBuf = await buildMasterAudioBuffer(plan, mediaMap, totalDur, { boostAudio, muteHighSpeed });
 
     const canvas = document.createElement('canvas');
@@ -345,85 +364,131 @@ export async function exportTimelineInBrowser(
 
     const activeCues = cues
       .filter((c) => String(c.text || '').trim() && Number(c.end) > Number(c.start))
+      .map((c) => ({ ...c }))
       .sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
 
-    // Seek first clip to its start before starting recorder
-    const firstItem = plan[0];
-    const firstVid = videoEls.get(firstItem.clip.mediaId);
-    await seekVideoTo(firstVid, firstItem.srcStart);
-    drawVideoContain(ctx, firstVid, outW, outH);
+    // Paint frame 0 before starting recorder
+    const drawComposite = (vidEl, tSec) => {
+      drawVideoContain(ctx, vidEl, outW, outH);
+      for (const c of activeCues) {
+        if (tSec >= c.start - 0.01 && tSec <= c.end + 0.01) {
+          drawCueOnCanvas(ctx, c, outW, outH);
+        }
+      }
+    };
+    drawComposite(getVidForItem(plan[0]), 0);
 
-    recorder.start(250);
+    // IMPORTANT: Do NOT pass a timeslice (e.g. 250ms) to recorder.start()!
+    // Without timeslice, Chromium writes a standard non-fragmented MP4 with accurate duration metadata.
     if (audioCtx && audioCtx.state === 'suspended') {
       await audioCtx.resume().catch(() => {});
     }
+    recorder.start();
     if (audioSource) audioSource.start(0);
 
-    // Play each clip sequentially in exact timeline sync
-    let clipIdx = 0;
-    const exportStartPerf = performance.now();
+    // Unified master clock (audioCtx.currentTime if available for sample-accurate A/V duration parity!)
+    const startAudioTime = audioCtx ? audioCtx.currentTime : 0;
+    const startPerf = performance.now();
+    const getElapsed = () =>
+      audioCtx && audioCtx.state === 'running'
+        ? Math.max(0, audioCtx.currentTime - startAudioTime)
+        : (performance.now() - startPerf) / 1000;
 
-    while (clipIdx < plan.length) {
-      const item = plan[clipIdx];
-      const vid = videoEls.get(item.clip.mediaId);
+    let activeIdx = -1;
+    let activeVid = null;
+    let nativeRateOk = true;
+    let fallbackSeeking = false;
 
-      // Pause all other videos
-      for (const [mid, v] of videoEls.entries()) {
-        if (mid !== item.clip.mediaId && !v.paused) v.pause();
+    const activateClip = async (idx) => {
+      if (activeVid && !activeVid.paused) {
+        try { activeVid.pause(); } catch { /* ignore */ }
       }
+      activeIdx = idx;
+      const item = plan[idx];
+      const v = getVidForItem(item);
+      activeVid = v;
+      nativeRateOk = true;
+      fallbackSeeking = false;
 
-      await seekVideoTo(vid, item.srcStart);
-
-      let nativeRateOk = true;
+      if (!usePerClipEl) {
+        await seekVideoTo(v, item.srcStart);
+      }
       try {
-        vid.playbackRate = item.spd;
+        v.playbackRate = item.spd;
       } catch {
         nativeRateOk = false;
       }
-
       if (nativeRateOk) {
-        await vid.play().catch(() => { nativeRateOk = false; });
+        v.play().catch(() => { nativeRateOk = false; });
       }
+    };
 
-      await new Promise((resolve) => {
-        let seeking = false;
-        const step = () => {
-          const nowTl = (performance.now() - exportStartPerf) / 1000;
-          const localElapsed = nowTl - item.tlStart;
-          const targetSrc = Math.min(item.srcEnd, item.srcStart + Math.max(0, localElapsed) * item.spd);
+    await activateClip(0);
 
-          if (!nativeRateOk) {
-            if (!seeking) {
-              seeking = true;
-              seekVideoTo(vid, targetSrc).then(() => { seeking = false; });
-            }
-          } else if (!vid.seeking && Math.abs((vid.currentTime || 0) - targetSrc) > Math.max(0.35, 0.15 * item.spd)) {
-            try { vid.currentTime = targetSrc; } catch { /* ignore */ }
+    // Steady 30fps render loop until exact totalDur is reached (zero early cutoff!)
+    await new Promise((resolve) => {
+      let finished = false;
+      const tick = () => {
+        if (finished) return;
+        const nowTl = getElapsed();
+
+        // Determine which clip owns nowTl
+        let targetIdx = plan.length - 1;
+        for (let i = 0; i < plan.length; i++) {
+          if (nowTl < plan[i].tlEnd) {
+            targetIdx = i;
+            break;
           }
+        }
+        if (targetIdx !== activeIdx) {
+          activateClip(targetIdx);
+        }
 
-          drawVideoContain(ctx, vid, outW, outH);
-          const drawT = Math.min(totalDur, Math.max(item.tlStart, nowTl));
-          for (const c of activeCues) {
-            if (drawT >= c.start - 0.01 && drawT <= c.end + 0.01) {
-              drawCueOnCanvas(ctx, c, outW, outH);
-            }
+        const item = plan[activeIdx] || plan[0];
+        const v = activeVid || getVidForItem(item);
+        const localElapsed = Math.max(0, nowTl - item.tlStart);
+        const targetSrc = Math.min(item.srcEnd, item.srcStart + localElapsed * item.spd);
+
+        if (!nativeRateOk) {
+          if (!fallbackSeeking) {
+            fallbackSeeking = true;
+            seekVideoTo(v, targetSrc).then(() => { fallbackSeeking = false; });
           }
+        } else if (!v.seeking && Math.abs((v.currentTime || 0) - targetSrc) > Math.max(0.35, 0.16 * item.spd)) {
+          try { v.currentTime = targetSrc; } catch { /* ignore */ }
+        }
 
-          const pct = Math.min(99, Math.max(6, Math.round((drawT / totalDur) * 100)));
-          onProgress(pct, drawT, totalDur, `합성 중 (${drawT.toFixed(1)}s / ${totalDur.toFixed(1)}s)`);
+        const clampedT = Math.min(totalDur, nowTl);
+        drawComposite(v, clampedT);
 
-          if (nowTl >= item.tlEnd - 0.015 || (nativeRateOk && vid.ended)) {
-            vid.pause();
-            resolve();
-            return;
+        const pct = Math.min(99, Math.max(8, Math.round((clampedT / totalDur) * 100)));
+        onProgress(pct, clampedT, totalDur, `합성 중 (${clampedT.toFixed(1)}s / ${totalDur.toFixed(1)}s)`);
+
+        if (nowTl >= totalDur) {
+          finished = true;
+          clearInterval(backupTimer);
+          if (activeVid && !activeVid.paused) {
+            try { activeVid.pause(); } catch { /* ignore */ }
           }
-          requestAnimationFrame(step);
-        };
-        requestAnimationFrame(step);
-      });
+          // Flush final frame at exact totalDur before stopping MediaRecorder
+          drawComposite(v, totalDur);
+          setTimeout(resolve, 60);
+          return;
+        }
+        requestAnimationFrame(tick);
+      };
 
-      clipIdx++;
-    }
+      // Backup timer ensures steady frame pumping even if rAF throttles slightly on mobile
+      const backupTimer = setInterval(() => {
+        if (finished) return;
+        const nowTl = getElapsed();
+        if (nowTl >= totalDur) {
+          tick();
+        }
+      }, 40);
+
+      requestAnimationFrame(tick);
+    });
 
     if (recorder.state !== 'inactive') recorder.stop();
     const result = await donePromise;
@@ -431,12 +496,13 @@ export async function exportTimelineInBrowser(
     onProgress(100, totalDur, totalDur, '완료!');
     return result;
   } finally {
-    for (const v of videoEls.values()) {
-      v.pause();
-      v.removeAttribute('src');
-      v.load();
+    for (const v of clipVideoEls) {
+      try { v.pause(); v.removeAttribute('src'); v.load(); } catch { /* ignore */ }
     }
-    for (const u of tempUrls) URL.revokeObjectURL(u);
+    for (const v of sharedVideoPool.values()) {
+      try { v.pause(); v.removeAttribute('src'); v.load(); } catch { /* ignore */ }
+    }
+    for (const u of mediaBlobUrls.values()) URL.revokeObjectURL(u);
   }
 }
 

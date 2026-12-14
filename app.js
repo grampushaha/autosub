@@ -182,6 +182,7 @@ const state = {
   soundOnly: getSavedSoundOnly(),
   exportQuality: 'original',
   exporting: false,
+  exportDirty: false,
   lastExportVideoUrl: null,
   lastExportSrtUrl: null,
   lastExportFile: null,
@@ -374,8 +375,16 @@ function saveSettings() {
 }
 
 // ── SAVE PROJECT TO INDEXEDDB ──
+function markEdited() {
+  state.exportDirty = true;
+  if (state.lastExportVideoUrl || state.lastExportSrtUrl) {
+    clearExportOutputs();
+  }
+}
+
 function scheduleSave() {
   if (!state.project) return;
+  markEdited();
   const badge = $('#saveBadge');
   badge.textContent = '저장 중...';
   badge.classList.remove('saved');
@@ -383,8 +392,9 @@ function scheduleSave() {
   state.saveTimer = setTimeout(() => saveNow(), 350);
 }
 
-async function saveNow() {
+async function saveNow(fromExport = false) {
   if (!state.project) return;
+  if (!fromExport) markEdited();
   clearTimeout(state.saveTimer);
   state.project.media = Array.from(state.mediaMap.values());
   state.project.clips = state.clips;
@@ -2648,7 +2658,10 @@ $('#newProjectBtn').addEventListener('click', () => {
 
 $('#openExportBtn').addEventListener('click', async () => {
   pauseTimeline();
-  await saveNow();
+  await saveNow(true);
+  if (state.exportDirty) {
+    clearExportOutputs();
+  }
   const dur = totalTimelineDuration();
   $('#exportMetaNote').textContent =
     `${state.project?.width || 0}×${state.project?.height || 0} · 클립 ${state.clips.length}개 · 총 ${fmt(dur)} · 자막 ${state.cues.length}줄`;
@@ -2666,8 +2679,11 @@ $$('#qualityPresets .chip-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     state.exportQuality = btn.dataset.q;
     $$('#qualityPresets .chip-btn').forEach((b) => b.classList.toggle('active', b === btn));
+    clearExportOutputs();
   });
 });
+$('#exportBoostAudio').addEventListener('change', clearExportOutputs);
+$('#exportMuteHighSpeed').addEventListener('change', clearExportOutputs);
 
 $('#quickSrtBtn').addEventListener('click', () => {
   if (!state.cues.length) {
@@ -2675,14 +2691,15 @@ $('#quickSrtBtn').addEventListener('click', () => {
     return;
   }
   const srtBlob = buildSrtBlob(state.cues);
-  downloadBlob(srtBlob, `${safeFilename(state.project?.title)}.srt`);
+  const ts = new Date().toTimeString().slice(0, 8).replace(/:/g, '');
+  downloadBlob(srtBlob, `${safeFilename(state.project?.title)}_${ts}.srt`);
   toast('자막 파일(.srt)을 저장했습니다.');
 });
 
 $('#startExportBtn').addEventListener('click', async () => {
   if (!state.project || !state.clips.length || state.exporting) return;
   pauseTimeline();
-  await saveNow();
+  await saveNow(true);
   clearExportOutputs();
 
   state.exporting = true;
@@ -2717,13 +2734,16 @@ $('#startExportBtn').addEventListener('click', async () => {
     );
 
     const base = safeFilename(state.project.title);
-    const videoFilename = `${base}_capcut.${res.ext}`;
-    const srtFilename = `${base}.srt`;
+    const nowD = new Date();
+    const ts = `${String(nowD.getHours()).padStart(2, '0')}${String(nowD.getMinutes()).padStart(2, '0')}${String(nowD.getSeconds()).padStart(2, '0')}`;
+    const videoFilename = `${base}_${ts}.${res.ext}`;
+    const srtFilename = `${base}_${ts}.srt`;
     const srtBlob = buildSrtBlob(state.cues);
 
     state.lastExportVideoUrl = URL.createObjectURL(res.blob);
     state.lastExportSrtUrl = URL.createObjectURL(srtBlob);
     state.lastExportFile = new File([res.blob], videoFilename, { type: res.mimeType });
+    state.exportDirty = false;
 
     const mb = (res.blob.size / 1024 / 1024).toFixed(1);
     $('#exportDoneNote').textContent = `완성! (${res.width}×${res.height} · ${fmt(res.duration)} · ${res.ext.toUpperCase()} · ${mb} MB)`;
