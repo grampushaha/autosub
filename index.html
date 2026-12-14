@@ -178,7 +178,7 @@
 
           <div class="cc-action-strip">
             <button type="button" class="cc-action-card primary" id="addMoreVideosBtn">
-              <span>＋</span><span>영상 합치기</span>
+              <span>＋</span><span>합치기</span>
             </button>
             <button type="button" class="cc-action-card" id="splitClipBtn">
               <span>✂</span><span>분할</span>
@@ -194,9 +194,14 @@
             </button>
           </div>
 
+          <div class="clip-trim-bar">
+            <button type="button" class="chip-btn accent-outline" id="trimClipStartBtn">⇤ 현재 위치 앞 자르기</button>
+            <button type="button" class="chip-btn accent-outline" id="trimClipEndBtn">현재 위치 뒤 자르기 ⇥</button>
+          </div>
+
           <div class="list-head">
-            <span class="ctrl-label">합쳐진 영상 클립 순서</span>
-            <button type="button" class="text-btn small" id="retranscribeFromEditBtn">전체 영상 AI 자막 추출</button>
+            <span class="ctrl-label">합쳐진 영상 클립 순서 (흰색 핸들 ‹ › 드래그로 길이 조절)</span>
+            <button type="button" class="text-btn small" id="retranscribeFromEditBtn">전체 AI 자막</button>
           </div>
           <div class="clip-list" id="clipOrderList"></div>
         </div>

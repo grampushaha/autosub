@@ -1,4 +1,4 @@
-const CACHE = 'autosub-static-v2';
+const CACHE = 'autosub-static-v3';
 const ASSETS = ['./', './index.html', './styles.css', './asr.js', './exporter.js', './app.js', './icon-192.png', './icon-512.png'];
 
 self.addEventListener('install', (e) => {

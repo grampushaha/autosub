@@ -997,11 +997,14 @@ function renderLiveSubtitles() {
 
 function attachCanvasDrag(el, cue) {
   el.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
     e.stopPropagation();
     pauseTimeline();
     switchTool('sub');
-    selectCue(cue.id, false);
-    el.setPointerCapture(e.pointerId);
+    state.selectedCueId = cue.id;
+    $$('#liveSubLayer .canvas-sub').forEach((n) => n.classList.toggle('selected', n === el));
+    syncInspector();
+
     const stageRect = $('#overlayStage').getBoundingClientRect();
     const startX = e.clientX;
     const startY = e.clientY;
@@ -1031,15 +1034,17 @@ function attachCanvasDrag(el, cue) {
     const onUp = () => {
       $('#snapLineV').classList.add('hidden');
       $('#snapLineH').classList.add('hidden');
-      el.removeEventListener('pointermove', onMove);
-      el.removeEventListener('pointerup', onUp);
-      el.removeEventListener('pointercancel', onUp);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      renderTimeline();
+      renderOrderList();
       scheduleSave();
     };
 
-    el.addEventListener('pointermove', onMove);
-    el.addEventListener('pointerup', onUp);
-    el.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   });
 }
 
@@ -1124,22 +1129,43 @@ function renderTimeline() {
   });
 }
 
+function updateClipTrackGeometryLive() {
+  const { items, totalDur } = getClipLayout();
+  const contentW = Math.max(240, Math.ceil(totalDur * state.pxPerSec) + 56);
+  $('#timelineContent').style.width = `${contentW}px`;
+  const clipEls = $$('#clipTrack .tl-clip');
+  items.forEach((it, i) => {
+    const cel = clipEls[i];
+    if (!cel) return;
+    cel.style.left = `${it.tlStart * state.pxPerSec}px`;
+    cel.style.width = `${Math.max(28, it.tlDur * state.pxPerSec)}px`;
+  });
+  const addBtn = $('#addClipTimelineBtn');
+  if (addBtn) addBtn.style.left = `${totalDur * state.pxPerSec + 8}px`;
+}
+
 function attachClipInteract(el, item) {
   el.addEventListener('pointerdown', (e) => {
-    const edge = e.target.dataset?.edge || null;
+    const handle = e.target.closest('.tl-clip-handle');
+    const edge = handle?.dataset?.edge || null;
     if (!edge) {
-      selectClip(item.clip.id, true);
+      const inside = state.currentTime >= item.tlStart && state.currentTime <= item.tlEnd;
+      selectClip(item.clip.id, !inside);
       return;
     }
+    e.preventDefault();
     e.stopPropagation();
     pauseTimeline();
-    el.setPointerCapture(e.pointerId);
+
+    const sc = $('#timelineScroll');
+    sc.classList.add('dragging-handle');
     const startX = e.clientX;
     const origSrcStart = item.srcStart;
     const origSrcEnd = item.srcEnd;
     const mediaDur = state.mediaMap.get(item.clip.mediaId)?.duration || origSrcEnd;
 
     const onMove = (ev) => {
+      ev.preventDefault();
       const dtTl = (ev.clientX - startX) / state.pxPerSec;
       const dtSrc = dtTl * item.spd;
       if (edge === 'left') {
@@ -1147,7 +1173,7 @@ function attachClipInteract(el, item) {
       } else if (edge === 'right') {
         item.clip.srcEnd = Number(Math.min(mediaDur, Math.max(origSrcStart + 0.15, origSrcEnd + dtSrc)).toFixed(2));
       }
-      renderTimeline();
+      updateClipTrackGeometryLive();
       renderClipList();
       renderSpeedPanel();
       renderCropPreview();
@@ -1155,16 +1181,23 @@ function attachClipInteract(el, item) {
     };
 
     const onUp = () => {
-      el.removeEventListener('pointermove', onMove);
-      el.removeEventListener('pointerup', onUp);
-      el.removeEventListener('pointercancel', onUp);
+      sc.classList.remove('dragging-handle');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      state.currentTime = Math.min(totalTimelineDuration(), state.currentTime);
+      renderTimeline();
+      renderClipList();
+      renderSpeedPanel();
+      renderCropPreview();
+      updateTimeDisplay();
       refreshWaveformAsync();
       scheduleSave();
     };
 
-    el.addEventListener('pointermove', onMove);
-    el.addEventListener('pointerup', onUp);
-    el.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   });
 }
 
@@ -1172,19 +1205,32 @@ function attachCueBlockInteract(blk, cue) {
   blk.addEventListener('pointerdown', (e) => {
     e.stopPropagation();
     pauseTimeline();
-    const edge = e.target.dataset?.edge || 'move';
+    const handle = e.target.closest('.tl-handle');
+    const edge = handle?.dataset?.edge || 'move';
     const wasSelected = state.selectedCueId === cue.id;
     switchTool('sub');
-    selectCue(cue.id, !wasSelected);
-    if (!wasSelected) return;
 
-    blk.setPointerCapture(e.pointerId);
+    // First tap on unselected block body selects it & reveals <> handles
+    if (!wasSelected && edge === 'move') {
+      selectCue(cue.id, true);
+      return;
+    }
+
+    // Keep DOM element alive during handle trim or block slide!
+    e.preventDefault();
+    state.selectedCueId = cue.id;
+    $$('#cueTrack .tl-block').forEach((n) => n.classList.toggle('selected', n === blk));
+    syncInspector();
+
+    const sc = $('#timelineScroll');
+    sc.classList.add('dragging-handle');
     const startX = e.clientX;
     const origStart = cue.start;
     const origEnd = cue.end;
     const dur = totalTimelineDuration();
 
     const onMove = (ev) => {
+      ev.preventDefault();
       const dt = (ev.clientX - startX) / state.pxPerSec;
       if (edge === 'left') {
         cue.start = Number(Math.max(0, Math.min(origEnd - 0.1, origStart + dt)).toFixed(2));
@@ -1197,23 +1243,27 @@ function attachCueBlockInteract(blk, cue) {
         cue.end = Number((ns + len).toFixed(2));
       }
       blk.style.left = `${cue.start * state.pxPerSec}px`;
-      blk.style.width = `${Math.max(26, (cue.end - cue.start) * state.pxPerSec)}px`;
+      blk.style.width = `${Math.max(28, (cue.end - cue.start) * state.pxPerSec)}px`;
       syncTimingInputs();
       renderLiveSubtitles();
       renderCropPreview();
     };
 
     const onUp = () => {
-      blk.removeEventListener('pointermove', onMove);
-      blk.removeEventListener('pointerup', onUp);
-      blk.removeEventListener('pointercancel', onUp);
+      sc.classList.remove('dragging-handle');
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+      renderTimeline();
       renderOrderList();
+      syncInspector();
+      renderLiveSubtitles();
       scheduleSave();
     };
 
-    blk.addEventListener('pointermove', onMove);
-    blk.addEventListener('pointerup', onUp);
-    blk.addEventListener('pointercancel', onUp);
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   });
 }
 
@@ -1299,13 +1349,25 @@ function moveClip(idx, dir) {
 
 function splitClipAtPlayhead() {
   pauseTimeline();
-  const loc = locateTimelineTime(state.currentTime);
+  const { items } = getClipLayout();
+  let loc = locateTimelineTime(state.currentTime);
   if (!loc) return;
-  const { item, srcTime } = loc;
+
+  let { item, srcTime } = loc;
+  let splitAtMid = false;
+
+  // If playhead is right on an edge (<0.15s), split the selected clip cleanly at its midpoint
   if (srcTime - item.srcStart < 0.15 || item.srcEnd - srcTime < 0.15) {
-    toast('클립 끝부분에서는 분할할 수 없습니다. 안쪽으로 이동해 주세요.');
-    return;
+    const selItem = items.find((x) => x.clip.id === state.selectedClipId) || item;
+    if (selItem.srcEnd - selItem.srcStart < 0.35) {
+      toast('클립이 너무 짧아 분할할 수 없습니다.');
+      return;
+    }
+    item = selItem;
+    srcTime = (selItem.srcStart + selItem.srcEnd) / 2;
+    splitAtMid = true;
   }
+
   const splitPt = Number(srcTime.toFixed(2));
   const second = {
     ...item.clip,
@@ -1318,7 +1380,40 @@ function splitClipAtPlayhead() {
   state.selectedClipId = second.id;
   renderAllEditorViews();
   scheduleSave();
-  toast(`클립을 ${fmt(state.currentTime)} 위치에서 분할했습니다.`);
+  toast(
+    splitAtMid
+      ? '클립 가운데에서 분할했습니다! (타임라인을 원하는 위치로 밀고 누르면 그 위치에서 잘립니다)'
+      : `클립을 ${fmt(state.currentTime)} 위치에서 분할했습니다.`
+  );
+}
+
+function trimClipToPlayhead(side) {
+  pauseTimeline();
+  const loc = locateTimelineTime(state.currentTime);
+  if (!loc) return;
+  const { item, srcTime } = loc;
+  if (side === 'start') {
+    if (srcTime - item.srcStart < 0.08 || item.srcEnd - srcTime < 0.15) {
+      toast('타임라인을 자를 위치(클립 안쪽)로 이동한 뒤 눌러 주세요.');
+      return;
+    }
+    item.clip.srcStart = Number(srcTime.toFixed(2));
+    state.selectedClipId = item.clip.id;
+    setTimelineTime(item.tlStart, { syncScroll: true });
+    toast('재생선 앞쪽 구간을 잘라냈습니다.');
+  } else {
+    if (srcTime - item.srcStart < 0.15 || item.srcEnd - srcTime < 0.08) {
+      toast('타임라인을 자를 위치(클립 안쪽)로 이동한 뒤 눌러 주세요.');
+      return;
+    }
+    item.clip.srcEnd = Number(srcTime.toFixed(2));
+    state.selectedClipId = item.clip.id;
+    setTimelineTime(Math.min(state.currentTime, totalTimelineDuration()), { syncScroll: true });
+    toast('재생선 뒤쪽 구간을 잘라냈습니다.');
+  }
+  renderAllEditorViews();
+  refreshWaveformAsync();
+  scheduleSave();
 }
 
 function deleteSelectedClip() {
@@ -2003,6 +2098,8 @@ $('#moveClipRightBtn').addEventListener('click', () => {
   if (idx >= 0 && idx < state.clips.length - 1) moveClip(idx, 1);
 });
 $('#delClipBtn').addEventListener('click', deleteSelectedClip);
+$('#trimClipStartBtn').addEventListener('click', () => trimClipToPlayhead('start'));
+$('#trimClipEndBtn').addEventListener('click', () => trimClipToPlayhead('end'));
 
 $('#retranscribeFromEditBtn').addEventListener('click', async () => {
   if (!state.project) return;

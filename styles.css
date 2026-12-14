@@ -497,7 +497,7 @@ input[type="color"] {
 }
 .t-btn {
   min-height: 28px;
-  padding: 0 8px;
+  padding: 0 7px;
   border-radius: 7px;
   border: 1px solid var(--border);
   background: var(--surface-2);
@@ -506,6 +506,7 @@ input[type="color"] {
   font-size: 11px;
   font-weight: 600;
   cursor: pointer;
+  white-space: nowrap;
 }
 .t-btn.play {
   width: 34px;
@@ -548,7 +549,7 @@ input[type="color"] {
 
 .timeline-wrap {
   position: relative;
-  height: 112px;
+  height: 118px;
 }
 
 /* Signature CapCut fixed center white playhead line */
@@ -584,11 +585,15 @@ input[type="color"] {
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
 }
+.timeline-scroll.dragging-handle {
+  overflow-x: hidden !important;
+  touch-action: none !important;
+}
 .timeline-scroll::-webkit-scrollbar { display: none; }
 
 .timeline-inner {
   position: relative;
-  height: 112px;
+  height: 118px;
   box-sizing: content-box;
   padding-left: 50%;
   padding-right: 50%;
@@ -691,21 +696,22 @@ input[type="color"] {
 .tl-clip-handle {
   position: absolute;
   top: 0; bottom: 0;
-  width: 14px;
+  width: 22px;
   display: none;
   align-items: center;
   justify-content: center;
   background: #ffffff;
   color: #000000;
-  font-size: 11px;
+  font-size: 14px;
   font-weight: 900;
   cursor: ew-resize;
   touch-action: none;
-  z-index: 4;
+  z-index: 8;
+  box-shadow: 0 0 6px rgba(0,0,0,0.45);
 }
 .tl-clip.selected .tl-clip-handle { display: flex; }
-.tl-clip-handle.left { left: 0; }
-.tl-clip-handle.right { right: 0; }
+.tl-clip-handle.left { left: 0; border-radius: 5px 0 0 5px; }
+.tl-clip-handle.right { right: 0; border-radius: 0 5px 5px 0; }
 
 /* CapCut "+" button at end of video track */
 .tl-add-video {
@@ -743,20 +749,20 @@ input[type="color"] {
 /* SUBTITLE TRACK */
 .cue-track {
   position: relative;
-  height: 30px;
+  height: 34px;
   margin-top: 3px;
 }
 
 .tl-block {
   position: absolute;
   top: 1px;
-  height: 27px;
-  border-radius: 6px;
+  height: 31px;
+  border-radius: 7px;
   background: var(--cc-sub-bg);
-  border: 1px solid rgba(245, 158, 11, 0.5);
+  border: 1px solid rgba(245, 158, 11, 0.55);
   display: flex;
   align-items: center;
-  overflow: hidden;
+  overflow: visible;
   cursor: pointer;
   touch-action: none;
   user-select: none;
@@ -764,10 +770,10 @@ input[type="color"] {
 .tl-block.selected {
   background: #543910;
   border: 2px solid var(--cc-sub);
-  z-index: 6;
+  z-index: 8;
 }
 .tl-block-label {
-  padding: 0 11px;
+  padding: 0 24px;
   font-size: 10.5px;
   font-weight: 700;
   color: #fef3c7;
@@ -775,29 +781,32 @@ input[type="color"] {
   overflow: hidden;
   text-overflow: ellipsis;
   pointer-events: none;
+  width: 100%;
 }
 .tl-handle {
   position: absolute;
-  top: 0; bottom: 0;
-  width: 13px;
+  top: -1px; bottom: -1px;
+  width: 22px;
   display: none;
   align-items: center;
   justify-content: center;
   background: var(--cc-sub);
   color: #111;
-  font-size: 10px;
+  font-size: 14px;
   font-weight: 900;
   cursor: ew-resize;
   touch-action: none;
+  z-index: 9;
+  box-shadow: 0 0 6px rgba(0,0,0,0.45);
 }
 .tl-block.selected .tl-handle { display: flex; }
-.tl-handle.left { left: 0; }
-.tl-handle.right { right: 0; }
+.tl-handle.left { left: -1px; border-radius: 6px 0 0 6px; }
+.tl-handle.right { right: -1px; border-radius: 0 6px 6px 0; }
 
 /* 3. CAPCUT CONTEXTUAL TOOL PANEL */
 .tool-dock {
-  flex: 1 1 30%;
-  min-height: 165px;
+  flex: 1 1 32%;
+  min-height: 175px;
   display: flex;
   flex-direction: column;
   background: var(--surface);
@@ -876,40 +885,47 @@ input[type="color"] {
 .chip-btn.danger { color: #fca5a5; border-color: rgba(239, 68, 68, 0.45); }
 .chip-btn:disabled { opacity: 0.35; cursor: not-allowed; }
 
-/* CAPCUT ACTION STRIP (for Edit / Speed / AutoCrop) */
+/* CAPCUT 5-BUTTON ACTION GRID (ALWAYS 100% VISIBLE ON MOBILE) */
 .cc-action-strip {
-  display: flex;
-  gap: 6px;
-  overflow-x: auto;
-  padding-bottom: 2px;
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+  gap: 5px;
 }
 .cc-action-card {
-  flex: 1 0 auto;
-  min-width: 72px;
-  padding: 8px 10px;
+  min-width: 0;
+  padding: 8px 3px;
   border-radius: 10px;
   border: 1px solid var(--border);
   background: var(--surface-2);
   color: var(--text);
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   gap: 3px;
   cursor: pointer;
+  white-space: nowrap;
 }
+.cc-action-card span:first-child { font-size: 15px; line-height: 1; }
 .cc-action-card.primary {
   border-color: rgba(0, 212, 229, 0.55);
   color: var(--cc-cyan);
-  background: rgba(0, 212, 229, 0.08);
+  background: rgba(0, 212, 229, 0.1);
 }
 .cc-action-card.danger {
   color: #fca5a5;
-  border-color: rgba(239, 68, 68, 0.4);
+  border-color: rgba(239, 68, 68, 0.45);
 }
 .cc-action-card:disabled { opacity: 0.35; cursor: not-allowed; }
+
+.clip-trim-bar {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
 
 .clip-list { display: flex; flex-direction: column; gap: 6px; }
 .clip-row {
