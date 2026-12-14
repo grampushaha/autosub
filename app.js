@@ -755,12 +755,15 @@ function startClipNativePlay(loc) {
   const tok = ++state.playToken;
   state.nativePlayClipId = item.clip.id;
   state.nativeRateOk = true;
+  state.seekTargetSrc = srcTime;
+  state.seekStartedPerf = performance.now();
   updateStageSpeedPill(item.spd);
 
   const sameMedia = state.loadedMediaId === item.clip.mediaId && Boolean(vid.src);
   const canContinueSeamlessly =
     sameMedia &&
     !vid.paused &&
+    !vid.ended &&
     vid.readyState >= 2 &&
     Math.abs((vid.currentTime || 0) - srcTime) < 0.16;
 
@@ -780,6 +783,31 @@ function startClipNativePlay(loc) {
   const switched = ensureVideoSourceForMedia(item.clip.mediaId);
   state.clipSeeking = true;
 
+  const startPlayGuarded = () => {
+    if (!state.isPlaying || tok !== state.playToken || !state.nativeRateOk) return;
+    const p = vid.play();
+    if (p && typeof p.then === 'function') {
+      p.then(() => {
+        if (!state.isPlaying || tok !== state.playToken) {
+          try { vid.pause(); } catch { /* ignore */ }
+        }
+      }).catch(() => {
+        if (!state.isPlaying || tok !== state.playToken) return;
+        vid.muted = true;
+        const p2 = vid.play();
+        if (p2 && typeof p2.then === 'function') {
+          p2.then(() => {
+            if (!state.isPlaying || tok !== state.playToken) {
+              try { vid.pause(); } catch { /* ignore */ }
+            }
+          }).catch(() => {
+            if (tok === state.playToken) state.nativeRateOk = false;
+          });
+        }
+      });
+    }
+  };
+
   const launch = () => {
     if (!state.isPlaying || tok !== state.playToken) return;
     vid.muted = item.spd > 4.0;
@@ -790,8 +818,9 @@ function startClipNativePlay(loc) {
       state.nativeRateOk = false;
     }
 
-    const needSeek = Math.abs((vid.currentTime || 0) - srcTime) > 0.04;
+    const needSeek = vid.ended || Math.abs((vid.currentTime || 0) - srcTime) > 0.04;
     if (needSeek) {
+      state.seekStartedPerf = performance.now();
       try { vid.currentTime = srcTime; } catch { /* ignore */ }
     }
 
@@ -802,29 +831,20 @@ function startClipNativePlay(loc) {
       }
     };
 
-    if (needSeek && vid.seeking) {
+    if (needSeek) {
       vid.addEventListener('seeked', finishSeek, { once: true });
-      setTimeout(finishSeek, 320);
+      // Safety fallback if browser completes seek synchronously without firing seeked
+      setTimeout(() => {
+        if (tok === state.playToken && state.clipSeeking && !vid.seeking && Math.abs((vid.currentTime || 0) - srcTime) < 0.35) {
+          finishSeek();
+        }
+      }, 120);
+      setTimeout(finishSeek, 900);
     } else {
       finishSeek();
     }
 
-    if (state.nativeRateOk) {
-      const p = vid.play();
-      if (p && typeof p.catch === 'function') {
-        p.catch(() => {
-          if (!state.isPlaying || tok !== state.playToken) return;
-          // Retry muted if mobile browser blocked unmuted play
-          vid.muted = true;
-          const p2 = vid.play();
-          if (p2 && typeof p2.catch === 'function') {
-            p2.catch(() => {
-              if (tok === state.playToken) state.nativeRateOk = false;
-            });
-          }
-        });
-      }
-    }
+    startPlayGuarded();
   };
 
   if (switched || vid.readyState < 1) {
@@ -839,11 +859,19 @@ function startClipNativePlay(loc) {
   }
 }
 
+// Hard safety guard: video element can NEVER keep playing when timeline is paused
+vid.addEventListener('playing', () => {
+  if (!state.isPlaying) {
+    try { vid.pause(); } catch { /* ignore */ }
+  }
+});
+
 function playTimeline() {
   if (!state.clips.length) return;
   const dur = totalTimelineDuration();
   if (state.currentTime >= dur - 0.05) {
     state.currentTime = 0;
+    syncScrollToPlayhead();
   }
   state.userScrubbing = false;
   state.isPlaying = true;
@@ -863,7 +891,7 @@ function pauseTimeline() {
   state.clipSeeking = false;
   state.nativePlayClipId = null;
   cancelAnimationFrame(state.rafId);
-  if (!vid.paused) vid.pause();
+  try { vid.pause(); } catch { /* ignore */ }
   $('#playPauseBtn').textContent = '▶';
 }
 
@@ -886,8 +914,27 @@ function playbackTick(now) {
     return;
   }
 
-  // Wait cleanly while video decoder completes an initial seek/load (never seek-spam!)
+  // Wait cleanly while video decoder completes seek/load (never read stale pre-seek currentTime!)
   if (state.clipSeeking || vid.seeking || vid.readyState < 2) {
+    if (
+      state.clipSeeking &&
+      !vid.seeking &&
+      vid.readyState >= 2 &&
+      Math.abs((vid.currentTime || 0) - (state.seekTargetSrc ?? item.srcStart)) < 0.35
+    ) {
+      state.clipSeeking = false;
+    } else {
+      state.rafId = requestAnimationFrame(playbackTick);
+      return;
+    }
+  }
+
+  // Extra guard: ignore stale pre-seek end timestamp right after restarting from 0
+  if (
+    now - (state.seekStartedPerf || 0) < 600 &&
+    state.currentTime < item.tlEnd - 0.4 &&
+    (vid.ended || (vid.currentTime || 0) >= item.srcEnd - 0.1)
+  ) {
     state.rafId = requestAnimationFrame(playbackTick);
     return;
   }
@@ -901,11 +948,9 @@ function playbackTick(now) {
         state.currentTime = Math.max(item.tlStart, Math.min(item.tlEnd, mapped));
       }
     } else {
-      // Gently resume if browser paused unexpectedly mid-clip
       vid.play().catch(() => { state.nativeRateOk = false; });
     }
   } else {
-    // Fallback for extreme speeds (>4x) on browsers that reject high playbackRate (throttled ~12fps seeks)
     state.currentTime += dt;
     const nextLoc = locateTimelineTime(state.currentTime);
     if (nextLoc && !vid.seeking && now - state.lastFallbackSeekPerf >= 80) {
@@ -1135,6 +1180,13 @@ function attachCanvasDrag(el, cue) {
 // ── CAPCUT MULTI-TRACK TIMELINE RENDER ──
 function renderTimeline() {
   const { items, totalDur } = getClipLayout();
+  const sc = $('#timelineScroll');
+  const half = Math.max(120, Math.floor((sc?.clientWidth || window.innerWidth) / 2));
+  const inner = $('#timelineInner');
+  if (inner) {
+    inner.style.paddingLeft = `${half}px`;
+    inner.style.paddingRight = `${half}px`;
+  }
   const contentW = Math.max(240, Math.ceil(totalDur * state.pxPerSec) + 56);
   $('#timelineContent').style.width = `${contentW}px`;
 
