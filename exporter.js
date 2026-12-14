@@ -397,7 +397,7 @@ export async function exportTimelineInBrowser(
               seeking = true;
               seekVideoTo(vid, targetSrc).then(() => { seeking = false; });
             }
-          } else if (Math.abs((vid.currentTime || 0) - targetSrc) > Math.max(0.25, 0.12 * item.spd)) {
+          } else if (!vid.seeking && Math.abs((vid.currentTime || 0) - targetSrc) > Math.max(0.35, 0.15 * item.spd)) {
             try { vid.currentTime = targetSrc; } catch { /* ignore */ }
           }
 

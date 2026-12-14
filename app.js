@@ -173,8 +173,8 @@ const state = {
   currentTime: 0,
   isPlaying: false,
   loadedMediaId: null,
-  ignoreScroll: false,
-  ignoreScrollTimer: null,
+  userScrubbing: false,
+  scrubEndTimer: null,
   soundInfo: null,          // latest RMS sound analysis & waveform peaks
   engine: getSavedEngine(),
   groqKey: getSavedGroqKey(),
@@ -190,6 +190,10 @@ const state = {
   lastTickPerf: 0,
   nativePlayClipId: null,
   nativeRateOk: true,
+  playToken: 0,
+  clipSeeking: false,
+  lastFallbackSeekPerf: 0,
+  lastLiveSubKey: '',
 };
 
 const $ = (s) => document.querySelector(s);
@@ -636,8 +640,10 @@ function renderAllEditorViews() {
   renderOrderList();
   syncInspector();
   renderCropPreview();
-  renderLiveSubtitles();
+  renderLiveSubtitles(true);
   updateTimeDisplay();
+  const loc = locateTimelineTime(state.currentTime);
+  if (loc) updateStageSpeedPill(loc.item.spd);
 }
 
 // ── WAVEFORM VISUALIZATION ──
@@ -712,11 +718,8 @@ function updateTimeDisplay() {
 
 function syncScrollToPlayhead() {
   const sc = $('#timelineScroll');
-  if (!sc) return;
-  state.ignoreScroll = true;
-  clearTimeout(state.ignoreScrollTimer);
+  if (!sc || state.userScrubbing) return;
   sc.scrollLeft = Math.max(0, state.currentTime * state.pxPerSec);
-  state.ignoreScrollTimer = setTimeout(() => { state.ignoreScroll = false; }, 60);
 }
 
 function setTimelineTime(t, { syncScroll = true } = {}) {
@@ -744,35 +747,93 @@ function setTimelineTime(t, { syncScroll = true } = {}) {
   }
   updateTimeDisplay();
   if (syncScroll) syncScrollToPlayhead();
-  renderLiveSubtitles();
+  renderLiveSubtitles(true);
 }
 
 function startClipNativePlay(loc) {
   const { item, srcTime } = loc;
+  const tok = ++state.playToken;
   state.nativePlayClipId = item.clip.id;
   state.nativeRateOk = true;
-  const switched = ensureVideoSourceForMedia(item.clip.mediaId);
   updateStageSpeedPill(item.spd);
 
+  const sameMedia = state.loadedMediaId === item.clip.mediaId && Boolean(vid.src);
+  const canContinueSeamlessly =
+    sameMedia &&
+    !vid.paused &&
+    vid.readyState >= 2 &&
+    Math.abs((vid.currentTime || 0) - srcTime) < 0.16;
+
+  vid.muted = item.spd > 4.0;
+  vid.preservesPitch = true;
+  try {
+    vid.playbackRate = item.spd;
+  } catch {
+    state.nativeRateOk = false;
+  }
+
+  if (canContinueSeamlessly && state.nativeRateOk) {
+    state.clipSeeking = false;
+    return;
+  }
+
+  const switched = ensureVideoSourceForMedia(item.clip.mediaId);
+  state.clipSeeking = true;
+
   const launch = () => {
-    if (!state.isPlaying) return;
-    try { vid.currentTime = srcTime; } catch { /* ignore */ }
+    if (!state.isPlaying || tok !== state.playToken) return;
     vid.muted = item.spd > 4.0;
     vid.preservesPitch = true;
     try {
       vid.playbackRate = item.spd;
     } catch {
       state.nativeRateOk = false;
-      vid.pause();
-      return;
     }
-    vid.play().catch(() => {
-      state.nativeRateOk = false;
-    });
+
+    const needSeek = Math.abs((vid.currentTime || 0) - srcTime) > 0.04;
+    if (needSeek) {
+      try { vid.currentTime = srcTime; } catch { /* ignore */ }
+    }
+
+    const finishSeek = () => {
+      if (tok === state.playToken) {
+        state.clipSeeking = false;
+        state.lastTickPerf = performance.now();
+      }
+    };
+
+    if (needSeek && vid.seeking) {
+      vid.addEventListener('seeked', finishSeek, { once: true });
+      setTimeout(finishSeek, 320);
+    } else {
+      finishSeek();
+    }
+
+    if (state.nativeRateOk) {
+      const p = vid.play();
+      if (p && typeof p.catch === 'function') {
+        p.catch(() => {
+          if (!state.isPlaying || tok !== state.playToken) return;
+          // Retry muted if mobile browser blocked unmuted play
+          vid.muted = true;
+          const p2 = vid.play();
+          if (p2 && typeof p2.catch === 'function') {
+            p2.catch(() => {
+              if (tok === state.playToken) state.nativeRateOk = false;
+            });
+          }
+        });
+      }
+    }
   };
 
-  if (switched || vid.readyState < 2) {
-    vid.addEventListener('loadeddata', launch, { once: true });
+  if (switched || vid.readyState < 1) {
+    vid.addEventListener('loadedmetadata', launch, { once: true });
+    setTimeout(() => {
+      if (state.isPlaying && tok === state.playToken && state.clipSeeking && vid.readyState >= 1) {
+        launch();
+      }
+    }, 600);
   } else {
     launch();
   }
@@ -784,6 +845,7 @@ function playTimeline() {
   if (state.currentTime >= dur - 0.05) {
     state.currentTime = 0;
   }
+  state.userScrubbing = false;
   state.isPlaying = true;
   $('#playPauseBtn').textContent = '⏸';
   state.lastTickPerf = performance.now();
@@ -797,6 +859,8 @@ function playTimeline() {
 
 function pauseTimeline() {
   state.isPlaying = false;
+  state.playToken++;
+  state.clipSeeking = false;
   state.nativePlayClipId = null;
   cancelAnimationFrame(state.rafId);
   if (!vid.paused) vid.pause();
@@ -818,18 +882,34 @@ function playbackTick(now) {
 
   if (state.nativePlayClipId !== item.clip.id) {
     startClipNativePlay(loc);
-  } else if (state.nativeRateOk && !vid.paused && vid.readyState >= 2) {
-    const mapped = item.tlStart + (vid.currentTime - item.srcStart) / item.spd;
-    if (Number.isFinite(mapped) && mapped >= item.tlStart - 0.15) {
-      state.currentTime = Math.max(state.currentTime, mapped);
+    state.rafId = requestAnimationFrame(playbackTick);
+    return;
+  }
+
+  // Wait cleanly while video decoder completes an initial seek/load (never seek-spam!)
+  if (state.clipSeeking || vid.seeking || vid.readyState < 2) {
+    state.rafId = requestAnimationFrame(playbackTick);
+    return;
+  }
+
+  if (state.nativeRateOk) {
+    if (vid.ended || (vid.currentTime || 0) >= item.srcEnd - 0.015) {
+      state.currentTime = item.tlEnd;
+    } else if (!vid.paused) {
+      const mapped = item.tlStart + ((vid.currentTime || item.srcStart) - item.srcStart) / item.spd;
+      if (Number.isFinite(mapped)) {
+        state.currentTime = Math.max(item.tlStart, Math.min(item.tlEnd, mapped));
+      }
     } else {
-      state.currentTime += dt;
+      // Gently resume if browser paused unexpectedly mid-clip
+      vid.play().catch(() => { state.nativeRateOk = false; });
     }
   } else {
-    // Smooth rAF clock fallback for extreme speeds (>4x) on browsers that clamp playbackRate
+    // Fallback for extreme speeds (>4x) on browsers that reject high playbackRate (throttled ~12fps seeks)
     state.currentTime += dt;
     const nextLoc = locateTimelineTime(state.currentTime);
-    if (nextLoc && vid.readyState >= 2) {
+    if (nextLoc && !vid.seeking && now - state.lastFallbackSeekPerf >= 80) {
+      state.lastFallbackSeekPerf = now;
       try { vid.currentTime = nextLoc.srcTime; } catch { /* ignore */ }
     }
   }
@@ -838,7 +918,7 @@ function playbackTick(now) {
     state.currentTime = totalDur;
     updateTimeDisplay();
     syncScrollToPlayhead();
-    renderLiveSubtitles();
+    renderLiveSubtitles(false);
     pauseTimeline();
     return;
   }
@@ -857,7 +937,7 @@ function playbackTick(now) {
 
   updateTimeDisplay();
   syncScrollToPlayhead();
-  renderLiveSubtitles();
+  renderLiveSubtitles(false);
   state.rafId = requestAnimationFrame(playbackTick);
 }
 
@@ -953,7 +1033,7 @@ function fitOverlayStage() {
 }
 
 // ── LIVE SUBTITLES + DIRECT TOUCH DRAG ON VIDEO ──
-function renderLiveSubtitles() {
+function renderLiveSubtitles(force = true) {
   const layer = $('#liveSubLayer');
   const stage = $('#overlayStage');
   const sr = stage.getBoundingClientRect();
@@ -965,6 +1045,10 @@ function renderLiveSubtitles() {
   const active = state.cues
     .filter((c) => now >= c.start - 0.015 && now <= c.end + 0.015 && String(c.text || '').trim())
     .sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
+
+  const key = active.map((c) => `${c.id}:${c.id === state.selectedCueId ? 1 : 0}`).join('|') + `@${Math.round(ref)}`;
+  if (!force && key === state.lastLiveSubKey) return;
+  state.lastLiveSubKey = key;
 
   layer.innerHTML = '';
   for (const c of active) {
@@ -2040,10 +2124,26 @@ $('#sampleBtn').addEventListener('click', async () => {
 });
 
 // ── TIMELINE CENTER-PLAYHEAD SCROLL & RULER TAP ──
-$('#timelineScroll').addEventListener('scroll', () => {
-  if (state.ignoreScroll) return;
+const tlScrollEl = $('#timelineScroll');
+const beginUserScrub = () => {
+  state.userScrubbing = true;
+  clearTimeout(state.scrubEndTimer);
   if (state.isPlaying) pauseTimeline();
-  const t = $('#timelineScroll').scrollLeft / state.pxPerSec;
+};
+const endUserScrubSoon = () => {
+  clearTimeout(state.scrubEndTimer);
+  state.scrubEndTimer = setTimeout(() => { state.userScrubbing = false; }, 220);
+};
+tlScrollEl.addEventListener('pointerdown', beginUserScrub, { passive: true });
+tlScrollEl.addEventListener('touchstart', beginUserScrub, { passive: true });
+tlScrollEl.addEventListener('wheel', () => { beginUserScrub(); endUserScrubSoon(); }, { passive: true });
+tlScrollEl.addEventListener('pointerup', endUserScrubSoon, { passive: true });
+tlScrollEl.addEventListener('touchend', endUserScrubSoon, { passive: true });
+
+tlScrollEl.addEventListener('scroll', () => {
+  if (state.isPlaying || !state.userScrubbing) return;
+  endUserScrubSoon();
+  const t = tlScrollEl.scrollLeft / state.pxPerSec;
   setTimelineTime(t, { syncScroll: false });
 });
 
