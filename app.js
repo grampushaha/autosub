@@ -195,6 +195,7 @@ const state = {
   clipSeeking: false,
   lastFallbackSeekPerf: 0,
   lastLiveSubKey: '',
+  videoFrameSelected: false,
 };
 
 const $ = (s) => document.querySelector(s);
@@ -653,7 +654,60 @@ function renderAllEditorViews() {
   renderLiveSubtitles(true);
   updateTimeDisplay();
   const loc = locateTimelineTime(state.currentTime);
-  if (loc) updateStageSpeedPill(loc.item.spd);
+  if (loc) {
+    updateStageSpeedPill(loc.item.spd);
+    applyVideoFrameTransform(loc.item.clip);
+  }
+}
+
+// ── CAPCUT VIDEO FRAME ZOOM & PAN (INSIDE FRAME BORDER) ──
+function getActiveClipAtPlayhead() {
+  const loc = locateTimelineTime(state.currentTime);
+  return loc?.item?.clip || selectedClip();
+}
+
+function setVideoFrameSelected(on) {
+  state.videoFrameSelected = Boolean(on);
+  $('#videoSelectBox')?.classList.toggle('hidden', !state.videoFrameSelected);
+  const btn = $('#toggleFrameSelectBtn');
+  if (btn) {
+    btn.classList.toggle('active', state.videoFrameSelected);
+    btn.textContent = state.videoFrameSelected ? '테두리 선택 해제' : '프레임 테두리 선택';
+  }
+  if (state.videoFrameSelected) {
+    const clip = getActiveClipAtPlayhead();
+    if (clip) {
+      state.selectedClipId = clip.id;
+      applyVideoFrameTransform(clip);
+    }
+  }
+}
+
+function applyVideoFrameTransform(clip) {
+  const s = Math.max(0.5, Math.min(4.0, Number(clip?.scale) || 1));
+  const px = Number(clip?.panX) || 0;
+  const py = Number(clip?.panY) || 0;
+  vid.style.transform = `translate(${(px * 100).toFixed(2)}%, ${(py * 100).toFixed(2)}%) scale(${s.toFixed(4)})`;
+  const pctText = `${Math.round(s * 100)}%`;
+  const hudVal = $('#hudZoomVal');
+  if (hudVal) hudVal.textContent = pctText;
+  const editVal = $('#clipZoomVal');
+  if (editVal) editVal.textContent = pctText;
+  const slider = $('#clipZoomSlider');
+  if (slider) slider.value = s.toFixed(2);
+}
+
+function setClipTransform(clip, { scale, panX, panY }) {
+  if (!clip) return;
+  const s = Number(Math.max(0.5, Math.min(4.0, Number(scale ?? clip.scale ?? 1))).toFixed(3));
+  const maxPan = Math.max(0.45, (s - 1) * 0.55 + 0.35);
+  const px = Number(Math.max(-maxPan, Math.min(maxPan, Number(panX ?? clip.panX ?? 0))).toFixed(4));
+  const py = Number(Math.max(-maxPan, Math.min(maxPan, Number(panY ?? clip.panY ?? 0))).toFixed(4));
+  clip.scale = s;
+  clip.panX = px;
+  clip.panY = py;
+  applyVideoFrameTransform(clip);
+  scheduleSave();
 }
 
 // ── WAVEFORM VISUALIZATION ──
@@ -739,6 +793,7 @@ function setTimelineTime(t, { syncScroll = true } = {}) {
   if (loc) {
     const switched = ensureVideoSourceForMedia(loc.item.clip.mediaId);
     updateStageSpeedPill(loc.item.spd);
+    applyVideoFrameTransform(loc.item.clip);
     const applySeek = () => {
       try {
         if (Math.abs((vid.currentTime || 0) - loc.srcTime) > 0.025) {
@@ -768,6 +823,7 @@ function startClipNativePlay(loc) {
   state.seekTargetSrc = srcTime;
   state.seekStartedPerf = performance.now();
   updateStageSpeedPill(item.spd);
+  applyVideoFrameTransform(item.clip);
 
   const sameMedia = state.loadedMediaId === item.clip.mediaId && Boolean(vid.src);
   const canContinueSeamlessly =
@@ -878,6 +934,7 @@ vid.addEventListener('playing', () => {
 
 function playTimeline() {
   if (!state.clips.length) return;
+  if (state.videoFrameSelected) setVideoFrameSelected(false);
   const dur = totalTimelineDuration();
   if (state.currentTime >= dur - 0.05) {
     state.currentTime = 0;
@@ -1139,6 +1196,7 @@ function attachCanvasDrag(el, cue) {
     e.preventDefault();
     e.stopPropagation();
     pauseTimeline();
+    if (state.videoFrameSelected) setVideoFrameSelected(false);
     switchTool('sub');
     state.selectedCueId = cue.id;
     $$('#liveSubLayer .canvas-sub').forEach((n) => n.classList.toggle('selected', n === el));
@@ -1780,6 +1838,9 @@ function runAutoCrop() {
         srcStart: newSrcStart,
         srcEnd: newSrcEnd,
         speed: it.spd,
+        scale: it.clip.scale ?? 1,
+        panX: it.clip.panX ?? 0,
+        panY: it.clip.panY ?? 0,
       });
     }
   }
@@ -2786,6 +2847,237 @@ $('#shareVideoBtn').addEventListener('click', async () => {
     }
   }
 });
+
+// ── CAPCUT VIDEO FRAME TAP, PINCH-ZOOM, PAN & CORNER DRAG ──
+(() => {
+  const frameEl = $('#videoFrameClip');
+  const vpEl = $('#videoViewport');
+  const activePtrs = new Map(); // pointerId -> { x, y }
+  let gestureMode = null; // 'tap' | 'pan' | 'pinch'
+  let startScale = 1;
+  let startPanX = 0;
+  let startPanY = 0;
+  let startMidX = 0;
+  let startMidY = 0;
+  let startDist = 1;
+  let downX = 0;
+  let downY = 0;
+  let moved = false;
+
+  const getDist = (a, b) => Math.hypot(b.x - a.x, b.y - a.y);
+  const getMid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+  const beginPinch = () => {
+    const pts = Array.from(activePtrs.values());
+    if (pts.length < 2) return;
+    const clip = getActiveClipAtPlayhead();
+    if (!clip) return;
+    pauseTimeline();
+    setVideoFrameSelected(true);
+    gestureMode = 'pinch';
+    moved = true;
+    startScale = Number(clip.scale) || 1;
+    startPanX = Number(clip.panX) || 0;
+    startPanY = Number(clip.panY) || 0;
+    startDist = Math.max(10, getDist(pts[0], pts[1]));
+    const mid = getMid(pts[0], pts[1]);
+    startMidX = mid.x;
+    startMidY = mid.y;
+  };
+
+  frameEl.addEventListener('pointerdown', (e) => {
+    if (e.target.closest('.vs-hud') || e.target.closest('.vs-corner')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    frameEl.setPointerCapture(e.pointerId);
+    activePtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    const clip = getActiveClipAtPlayhead();
+    if (!clip) return;
+
+    if (activePtrs.size === 1) {
+      downX = e.clientX;
+      downY = e.clientY;
+      moved = false;
+      startScale = Number(clip.scale) || 1;
+      startPanX = Number(clip.panX) || 0;
+      startPanY = Number(clip.panY) || 0;
+      gestureMode = state.videoFrameSelected ? 'pan' : 'tap';
+    } else if (activePtrs.size >= 2) {
+      beginPinch();
+    }
+  });
+
+  frameEl.addEventListener('pointermove', (e) => {
+    if (!activePtrs.has(e.pointerId)) return;
+    activePtrs.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    const clip = getActiveClipAtPlayhead();
+    if (!clip) return;
+    const rect = $('#overlayStage').getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    if (activePtrs.size >= 2) {
+      if (gestureMode !== 'pinch') beginPinch();
+      const pts = Array.from(activePtrs.values());
+      const curDist = Math.max(10, getDist(pts[0], pts[1]));
+      const mid = getMid(pts[0], pts[1]);
+      const nextScale = startScale * (curDist / startDist);
+      let nextPanX = startPanX + (mid.x - startMidX) / rect.width;
+      let nextPanY = startPanY + (mid.y - startMidY) / rect.height;
+
+      const snapX = Math.abs(nextPanX) < 0.02;
+      const snapY = Math.abs(nextPanY) < 0.02;
+      if (snapX) nextPanX = 0;
+      if (snapY) nextPanY = 0;
+      $('#snapLineV').classList.toggle('hidden', !snapX);
+      $('#snapLineH').classList.toggle('hidden', !snapY);
+
+      setClipTransform(clip, { scale: nextScale, panX: nextPanX, panY: nextPanY });
+    } else if (activePtrs.size === 1) {
+      const dx = e.clientX - downX;
+      const dy = e.clientY - downY;
+      if (Math.hypot(dx, dy) > 6) {
+        moved = true;
+        if (!state.videoFrameSelected) {
+          pauseTimeline();
+          setVideoFrameSelected(true);
+        }
+        gestureMode = 'pan';
+      }
+      if (gestureMode === 'pan' && moved) {
+        let nextPanX = startPanX + dx / rect.width;
+        let nextPanY = startPanY + dy / rect.height;
+        const snapX = Math.abs(nextPanX) < 0.02;
+        const snapY = Math.abs(nextPanY) < 0.02;
+        if (snapX) nextPanX = 0;
+        if (snapY) nextPanY = 0;
+        $('#snapLineV').classList.toggle('hidden', !snapX);
+        $('#snapLineH').classList.toggle('hidden', !snapY);
+        setClipTransform(clip, { scale: startScale, panX: nextPanX, panY: nextPanY });
+      }
+    }
+  });
+
+  const endPtr = (e) => {
+    if (!activePtrs.has(e.pointerId)) return;
+    activePtrs.delete(e.pointerId);
+    if (activePtrs.size === 0) {
+      $('#snapLineV').classList.add('hidden');
+      $('#snapLineH').classList.add('hidden');
+      if (!moved && (gestureMode === 'tap' || gestureMode === 'pan')) {
+        // Quick tap on video toggles CapCut white selection border
+        if (!state.videoFrameSelected) pauseTimeline();
+        setVideoFrameSelected(!state.videoFrameSelected);
+      }
+      gestureMode = null;
+    }
+  };
+  frameEl.addEventListener('pointerup', endPtr);
+  frameEl.addEventListener('pointercancel', endPtr);
+
+  // Desktop mouse wheel zoom inside frame
+  frameEl.addEventListener('wheel', (e) => {
+    e.preventDefault();
+    const clip = getActiveClipAtPlayhead();
+    if (!clip) return;
+    setVideoFrameSelected(true);
+    const cur = Number(clip.scale) || 1;
+    const step = e.deltaY < 0 ? 0.1 : -0.1;
+    setClipTransform(clip, { scale: cur + step });
+  }, { passive: false });
+
+  // Tap on black sidebars outside video frame deselects border
+  vpEl.addEventListener('pointerdown', (e) => {
+    if (e.target === vpEl && state.videoFrameSelected) {
+      setVideoFrameSelected(false);
+    }
+  });
+
+  // 4 Corner Handles: drag outward = zoom in, inward = zoom out!
+  $$('.vs-corner').forEach((corner) => {
+    corner.addEventListener('pointerdown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      pauseTimeline();
+      const clip = getActiveClipAtPlayhead();
+      if (!clip) return;
+      const rect = $('#overlayStage').getBoundingClientRect();
+      const cx = rect.left + rect.width / 2;
+      const cy = rect.top + rect.height / 2;
+      const startR = Math.max(16, Math.hypot(e.clientX - cx, e.clientY - cy));
+      const origScale = Number(clip.scale) || 1;
+
+      const onMove = (ev) => {
+        ev.preventDefault();
+        const curR = Math.max(12, Math.hypot(ev.clientX - cx, ev.clientY - cy));
+        setClipTransform(clip, { scale: origScale * (curR / startR) });
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        window.removeEventListener('pointercancel', onUp);
+      };
+      window.addEventListener('pointermove', onMove, { passive: false });
+      window.addEventListener('pointerup', onUp);
+      window.addEventListener('pointercancel', onUp);
+    });
+  });
+
+  // Floating HUD buttons
+  $('#hudZoomIn').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const clip = getActiveClipAtPlayhead();
+    if (clip) setClipTransform(clip, { scale: (Number(clip.scale) || 1) + 0.15 });
+  });
+  $('#hudZoomOut').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const clip = getActiveClipAtPlayhead();
+    if (clip) setClipTransform(clip, { scale: (Number(clip.scale) || 1) - 0.15 });
+  });
+  $('#hudZoomReset').addEventListener('click', (e) => {
+    e.stopPropagation();
+    const clip = getActiveClipAtPlayhead();
+    if (clip) {
+      setClipTransform(clip, { scale: 1, panX: 0, panY: 0 });
+      toast('화면을 100% 원본 크기로 초기화했습니다.');
+    }
+  });
+  $('#hudZoomDone').addEventListener('click', (e) => {
+    e.stopPropagation();
+    setVideoFrameSelected(false);
+  });
+
+  // Edit panel zoom controls
+  $('#clipZoomSlider').addEventListener('input', (e) => {
+    const clip = getActiveClipAtPlayhead();
+    if (!clip) return;
+    setVideoFrameSelected(true);
+    setClipTransform(clip, { scale: Number(e.target.value) });
+  });
+  $('#toggleFrameSelectBtn').addEventListener('click', () => {
+    setVideoFrameSelected(!state.videoFrameSelected);
+  });
+  $('#resetClipZoomBtn').addEventListener('click', () => {
+    const clip = getActiveClipAtPlayhead();
+    if (!clip) return;
+    setClipTransform(clip, { scale: 1, panX: 0, panY: 0 });
+    toast('선택 클립 화면을 100%로 초기화했습니다.');
+  });
+  $('#applyZoomAllBtn').addEventListener('click', () => {
+    const clip = getActiveClipAtPlayhead();
+    if (!clip) return;
+    const s = Number(clip.scale) || 1;
+    const px = Number(clip.panX) || 0;
+    const py = Number(clip.panY) || 0;
+    state.clips.forEach((c) => {
+      c.scale = s;
+      c.panX = px;
+      c.panY = py;
+    });
+    scheduleSave();
+    toast(`전체 클립에 화면 확대(${Math.round(s * 100)}%)·위치를 적용했습니다!`);
+  });
+})();
 
 // ── BOOT ──
 initFonts();

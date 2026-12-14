@@ -111,8 +111,24 @@
     <!-- 1. VIDEO PREVIEW STAGE -->
     <section class="stage-section" id="stageSection">
       <div class="video-viewport" id="videoViewport">
-        <video id="videoPlayer" playsinline preload="auto"></video>
         <div class="overlay-stage" id="overlayStage">
+          <div class="video-frame-clip" id="videoFrameClip" title="터치해서 화면 확대/축소 및 이동">
+            <video id="videoPlayer" playsinline preload="auto"></video>
+          </div>
+          <!-- CapCut white frame border + 4 corner zoom handles -->
+          <div class="video-select-box hidden" id="videoSelectBox">
+            <span class="vs-corner tl" data-corner="tl" aria-label="좌상단 확대/축소"></span>
+            <span class="vs-corner tr" data-corner="tr" aria-label="우상단 확대/축소"></span>
+            <span class="vs-corner bl" data-corner="bl" aria-label="좌하단 확대/축소"></span>
+            <span class="vs-corner br" data-corner="br" aria-label="우하단 확대/축소"></span>
+            <div class="vs-hud" id="videoZoomHud">
+              <button type="button" class="vs-hud-btn" id="hudZoomOut" aria-label="축소">−</button>
+              <span class="vs-hud-val" id="hudZoomVal">100%</span>
+              <button type="button" class="vs-hud-btn" id="hudZoomIn" aria-label="확대">＋</button>
+              <button type="button" class="vs-hud-btn" id="hudZoomReset" aria-label="화면 초기화">↺</button>
+              <button type="button" class="vs-hud-btn done" id="hudZoomDone">완료</button>
+            </div>
+          </div>
           <div class="reels-guide hidden" id="reelsGuide" aria-hidden="true">
             <div class="rg-top">Reels 상단</div>
             <div class="rg-right"><span>♥</span><span>💬</span><span>➤</span></div>
@@ -142,7 +158,7 @@
     <!-- 2. CAPCUT CENTER-PLAYHEAD MULTI-TRACK TIMELINE -->
     <section class="timeline-section">
       <div class="timeline-head">
-        <span class="tl-hint" id="tlHintText">좌우 스크롤로 이동 · 클립/자막 터치로 편집</span>
+        <span class="tl-hint" id="tlHintText">영상 터치로 화면 확대/축소 · 타임라인 좌우 스크롤</span>
         <div class="tl-zoom">
           <button type="button" class="mini-icon" id="zoomOutBtn" aria-label="타임라인 축소">−</button>
           <button type="button" class="mini-icon" id="zoomInBtn" aria-label="타임라인 확대">＋</button>
@@ -168,7 +184,7 @@
 
     <!-- 3. CAPCUT CONTEXTUAL TOOL DOCK -->
     <section class="tool-dock">
-      <!-- TOOL 1: EDIT / MULTI-VIDEO MERGE & SPLIT -->
+      <!-- TOOL 1: EDIT / MULTI-VIDEO MERGE, SPLIT & FRAME ZOOM -->
       <div class="tool-panel" id="tool-edit">
         <div class="tool-scroll">
           <div class="panel-top-row">
@@ -197,6 +213,20 @@
           <div class="clip-trim-bar">
             <button type="button" class="chip-btn accent-outline" id="trimClipStartBtn">⇤ 현재 위치 앞 자르기</button>
             <button type="button" class="chip-btn accent-outline" id="trimClipEndBtn">현재 위치 뒤 자르기 ⇥</button>
+          </div>
+
+          <!-- CAPCUT FRAME ZOOM / PAN CONTROL -->
+          <div class="frame-zoom-card">
+            <div class="slider-row">
+              <span class="ctrl-label">화면 확대/축소 (영상 터치·두 손가락 줌 가능)</span>
+              <strong id="clipZoomVal">100%</strong>
+            </div>
+            <input type="range" id="clipZoomSlider" min="0.5" max="4" step="0.05" value="1">
+            <div class="sel-actions">
+              <button type="button" class="chip-btn accent-outline" id="toggleFrameSelectBtn">프레임 테두리 선택</button>
+              <button type="button" class="chip-btn" id="resetClipZoomBtn">100% 초기화</button>
+              <button type="button" class="chip-btn" id="applyZoomAllBtn">전체 클립 적용</button>
+            </div>
           </div>
 
           <div class="list-head">

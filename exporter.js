@@ -111,18 +111,21 @@ function drawCueOnCanvas(ctx, cue, W, H) {
   ctx.restore();
 }
 
-function drawVideoContain(ctx, vid, outW, outH) {
+function drawVideoContain(ctx, vid, outW, outH, { scale = 1, panX = 0, panY = 0 } = {}) {
   ctx.fillStyle = '#000000';
   ctx.fillRect(0, 0, outW, outH);
   const vw = vid.videoWidth || outW;
   const vh = vid.videoHeight || outH;
   if (!vw || !vh) return;
-  const scale = Math.min(outW / vw, outH / vh);
-  const dw = vw * scale;
-  const dh = vh * scale;
-  const dx = (outW - dw) / 2;
-  const dy = (outH - dh) / 2;
-  ctx.drawImage(vid, dx, dy, dw, dh);
+  const baseScale = Math.min(outW / vw, outH / vh);
+  const s = Math.max(0.5, Math.min(4.0, Number(scale) || 1));
+  const px = Number(panX) || 0;
+  const py = Number(panY) || 0;
+  const dw = vw * baseScale * s;
+  const dh = vh * baseScale * s;
+  const cx = outW / 2 + px * outW;
+  const cy = outH / 2 + py * outH;
+  ctx.drawImage(vid, cx - dw / 2, cy - dh / 2, dw, dh);
 }
 
 function pickRecorderMime() {
@@ -368,15 +371,19 @@ export async function exportTimelineInBrowser(
       .sort((a, b) => (a.z ?? 0) - (b.z ?? 0));
 
     // Paint frame 0 before starting recorder
-    const drawComposite = (vidEl, tSec) => {
-      drawVideoContain(ctx, vidEl, outW, outH);
+    const drawComposite = (vidEl, tSec, clipObj = plan[0].clip) => {
+      drawVideoContain(ctx, vidEl, outW, outH, {
+        scale: clipObj?.scale ?? 1,
+        panX: clipObj?.panX ?? 0,
+        panY: clipObj?.panY ?? 0,
+      });
       for (const c of activeCues) {
         if (tSec >= c.start - 0.01 && tSec <= c.end + 0.01) {
           drawCueOnCanvas(ctx, c, outW, outH);
         }
       }
     };
-    drawComposite(getVidForItem(plan[0]), 0);
+    drawComposite(getVidForItem(plan[0]), 0, plan[0].clip);
 
     // IMPORTANT: Do NOT pass a timeslice (e.g. 250ms) to recorder.start()!
     // Without timeslice, Chromium writes a standard non-fragmented MP4 with accurate duration metadata.
@@ -459,7 +466,7 @@ export async function exportTimelineInBrowser(
         }
 
         const clampedT = Math.min(totalDur, nowTl);
-        drawComposite(v, clampedT);
+        drawComposite(v, clampedT, item.clip);
 
         const pct = Math.min(99, Math.max(8, Math.round((clampedT / totalDur) * 100)));
         onProgress(pct, clampedT, totalDur, `합성 중 (${clampedT.toFixed(1)}s / ${totalDur.toFixed(1)}s)`);
@@ -471,7 +478,7 @@ export async function exportTimelineInBrowser(
             try { activeVid.pause(); } catch { /* ignore */ }
           }
           // Flush final frame at exact totalDur before stopping MediaRecorder
-          drawComposite(v, totalDur);
+          drawComposite(v, totalDur, item.clip);
           setTimeout(resolve, 60);
           return;
         }
