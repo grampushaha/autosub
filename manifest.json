@@ -1,0 +1,25 @@
+{
+  "name": "AutoSub 자막 스튜디오",
+  "short_name": "AutoSub",
+  "description": "갤러리 영상에 AI 자동 자막을 생성하고 캡컷처럼 자막별 글꼴·크기·위치·타이밍·순서를 편집해 저장하는 24시간 상시 모바일 웹앱",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0d11",
+  "theme_color": "#0b0d11",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

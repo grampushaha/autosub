@@ -1,0 +1,604 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+  <title>AutoSub — 캡컷 스타일 24시간 무료 AI 영상·자막 편집기</title>
+  <meta name="description" content="여러 영상 합치기, 0.5x~10x 배속, 소리 구간 자동 자막, 자막 구간 자동 크롭까지 모바일에서 24시간 무료로 편집하는 캡컷 스타일 웹앱">
+  <link rel="manifest" href="./manifest.json">
+  <meta name="theme-color" content="#000000">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="AutoSub">
+  <link rel="icon" type="image/png" href="./icon-192.png">
+  <link rel="apple-touch-icon" href="./icon-192.png">
+  <link rel="stylesheet" href="./styles.css">
+  <style id="dynamicFontStyles"></style>
+</head>
+<body>
+  <!-- TOP CAPCUT HEADER -->
+  <header class="app-bar">
+    <div class="app-bar-left">
+      <button type="button" class="icon-btn" id="openDrawerBtn" aria-label="프로젝트 목록">☰</button>
+      <div class="title-wrap">
+        <h1 id="projectTitle">AutoSub</h1>
+        <span class="save-badge" id="saveBadge">24시간 무료 · 로컬 저장</span>
+      </div>
+    </div>
+    <div class="app-bar-right">
+      <button type="button" class="pill-btn" id="openSettingsBtn" aria-label="AI 설정">
+        <span class="status-dot" id="aiDot"></span>
+        <span>AI</span>
+      </button>
+      <button type="button" class="pill-btn" id="safeZoneToggleBtn" aria-pressed="false">릴스</button>
+      <button type="button" class="pill-btn cc-export" id="openExportBtn" disabled>내보내기 ↑</button>
+    </div>
+  </header>
+
+  <!-- BUSY OVERLAY BANNER -->
+  <div class="busy-bar hidden" id="busyBar" aria-live="polite">
+    <span class="spinner" aria-hidden="true"></span>
+    <span id="busyText">처리 중...</span>
+  </div>
+
+  <!-- HIDDEN INPUT FOR APPENDING VIDEOS IN EDITOR -->
+  <input type="file" id="appendVideoInput" accept="video/*" multiple class="hidden">
+
+  <!-- HOME / CAPCUT NEW PROJECT SCREEN -->
+  <main class="home-screen" id="homeScreen">
+    <section class="upload-hero">
+      <div class="hero-copy">
+        <span class="hero-badge">● 캡컷 스타일 · 24시간 무료 · 서버 전송 없음</span>
+        <h2>새 프로젝트</h2>
+        <p>영상 1개 또는 여러 개를 한 번에 골라 합치고, 배속(0.5x~10x)·소리 구간 자동 자막·자막 구간 자동 크롭까지 바로 편집하세요.</p>
+      </div>
+
+      <form id="uploadForm" class="upload-form">
+        <label class="gallery-picker" for="galleryInput">
+          <input type="file" id="galleryInput" name="file" accept="video/*" multiple>
+          <span class="picker-icon" aria-hidden="true">＋</span>
+          <strong id="pickerTitle">갤러리에서 영상 불러오기 (여러 개 선택 가능)</strong>
+          <span class="picker-sub">여러 영상 자동 합치기 + 소리나는 구간만 자동 자막 생성</span>
+        </label>
+
+        <!-- DUAL AI ENGINE SELECTOR -->
+        <div class="engine-box">
+          <div class="engine-pills" id="homeEnginePills">
+            <button type="button" class="engine-btn" data-engine="local">
+              <strong>기기 내 무료 AI</strong>
+              <span>API 키 없이 바로 실행</span>
+            </button>
+            <button type="button" class="engine-btn" data-engine="groq">
+              <strong>Groq 무료 1초</strong>
+              <span>최고 한국어 정확도</span>
+            </button>
+          </div>
+          <div class="engine-hint-row" id="engineHintRow">
+            <span id="engineHintText">API 키 없이 내 기기에서 무료로 자막을 추출합니다.</span>
+            <button type="button" class="text-btn small" id="quickKeyBtn">키 설정</button>
+          </div>
+        </div>
+
+        <label class="switch-row">
+          <input type="checkbox" id="homeSoundOnlyToggle" checked>
+          <span>소리나는 구간 동안만 자막 표시 (무음 구간 자동 제거)</span>
+        </label>
+
+        <label class="mini-field">
+          <span>고유명사 힌트 (선택 · 사람 이름/브랜드명)</span>
+          <input type="text" id="uploadPrompt" name="prompt" placeholder="예: 서하, 아빠, 릴스">
+        </label>
+      </form>
+
+      <div class="sample-row">
+        <button type="button" class="text-btn" id="sampleBtn">6초 릴스 샘플로 바로 체험하기 →</button>
+      </div>
+    </section>
+
+    <section class="recent-section" id="recentSection">
+      <div class="section-head">
+        <h3>프로젝트</h3>
+        <span>이 기기에만 보관됨</span>
+      </div>
+      <div id="recentList" class="recent-list">
+        <p class="empty-note">아직 프로젝트가 없습니다.</p>
+      </div>
+    </section>
+  </main>
+
+  <!-- CAPCUT-STYLE EDITOR SCREEN -->
+  <main class="editor-screen hidden" id="editorScreen">
+    <!-- 1. VIDEO PREVIEW STAGE -->
+    <section class="stage-section" id="stageSection">
+      <div class="video-viewport" id="videoViewport">
+        <video id="videoPlayer" playsinline preload="auto"></video>
+        <div class="overlay-stage" id="overlayStage">
+          <div class="reels-guide hidden" id="reelsGuide" aria-hidden="true">
+            <div class="rg-top">Reels 상단</div>
+            <div class="rg-right"><span>♥</span><span>💬</span><span>➤</span></div>
+            <div class="rg-bottom">캡션·계정명 가림 영역 (하단 22%)</div>
+          </div>
+          <div class="snap-line-v hidden" id="snapLineV" aria-hidden="true"></div>
+          <div class="snap-line-h hidden" id="snapLineH" aria-hidden="true"></div>
+          <div id="liveSubLayer" class="live-sub-layer"></div>
+          <div class="stage-speed-pill hidden" id="stageSpeedPill">1.0x</div>
+        </div>
+      </div>
+
+      <!-- CAPCUT TRANSPORT BAR -->
+      <div class="transport-bar">
+        <div class="time-display" id="timeDisplay"><b>00:00.0</b> / 00:00.0</div>
+        <div class="transport-center">
+          <button type="button" class="t-btn play" id="playPauseBtn" aria-label="재생/일시정지">▶</button>
+        </div>
+        <div class="transport-right">
+          <button type="button" class="t-btn" id="stepBackBtn" aria-label="0.5초 뒤로">-0.5s</button>
+          <button type="button" class="t-btn" id="stepFwdBtn" aria-label="0.5초 앞으로">+0.5s</button>
+          <button type="button" class="t-btn add-cue" id="quickAddCueBtn">+ 자막</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 2. CAPCUT CENTER-PLAYHEAD MULTI-TRACK TIMELINE -->
+    <section class="timeline-section">
+      <div class="timeline-head">
+        <span class="tl-hint" id="tlHintText">좌우 스크롤로 이동 · 클립/자막 터치로 편집</span>
+        <div class="tl-zoom">
+          <button type="button" class="mini-icon" id="zoomOutBtn" aria-label="타임라인 축소">−</button>
+          <button type="button" class="mini-icon" id="zoomInBtn" aria-label="타임라인 확대">＋</button>
+        </div>
+      </div>
+
+      <div class="timeline-wrap">
+        <div class="center-playhead" aria-hidden="true"></div>
+        <div class="timeline-scroll" id="timelineScroll">
+          <div class="timeline-inner" id="timelineInner">
+            <div class="timeline-content" id="timelineContent">
+              <div class="time-ruler" id="timeRuler"></div>
+              <div class="clip-track" id="clipTrack"></div>
+              <div class="wave-track" id="waveTrack">
+                <canvas id="waveformCanvas" height="14"></canvas>
+              </div>
+              <div class="cue-track" id="cueTrack"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. CAPCUT CONTEXTUAL TOOL DOCK -->
+    <section class="tool-dock">
+      <!-- TOOL 1: EDIT / MULTI-VIDEO MERGE & SPLIT -->
+      <div class="tool-panel" id="tool-edit">
+        <div class="tool-scroll">
+          <div class="panel-top-row">
+            <strong id="selClipLabel">클립 #1</strong>
+            <span class="panel-note" id="clipSummaryNote">총 1개 클립</span>
+          </div>
+
+          <div class="cc-action-strip">
+            <button type="button" class="cc-action-card primary" id="addMoreVideosBtn">
+              <span>＋</span><span>영상 합치기</span>
+            </button>
+            <button type="button" class="cc-action-card" id="splitClipBtn">
+              <span>✂</span><span>분할</span>
+            </button>
+            <button type="button" class="cc-action-card" id="moveClipLeftBtn">
+              <span>◀</span><span>앞으로</span>
+            </button>
+            <button type="button" class="cc-action-card" id="moveClipRightBtn">
+              <span>▶</span><span>뒤로</span>
+            </button>
+            <button type="button" class="cc-action-card danger" id="delClipBtn">
+              <span>🗑</span><span>삭제</span>
+            </button>
+          </div>
+
+          <div class="list-head">
+            <span class="ctrl-label">합쳐진 영상 클립 순서</span>
+            <button type="button" class="text-btn small" id="retranscribeFromEditBtn">전체 영상 AI 자막 추출</button>
+          </div>
+          <div class="clip-list" id="clipOrderList"></div>
+        </div>
+      </div>
+
+      <!-- TOOL 2: SPEED (0.5x ~ 10.0x) -->
+      <div class="tool-panel" id="tool-speed">
+        <div class="tool-scroll">
+          <div class="speed-hero">
+            <div>
+              <div class="ctrl-label" id="speedTargetLabel">선택 클립 배속</div>
+              <div class="speed-sub" id="speedDurPreview">예상 길이: 0.0초</div>
+            </div>
+            <div class="speed-readout" id="speedReadout">1.0x</div>
+          </div>
+
+          <div class="ctrl-group">
+            <input type="range" id="speedSlider" min="0.5" max="10" step="0.1" value="1.0">
+            <div class="preset-strip" id="speedPresets">
+              <button type="button" class="chip-btn" data-spd="0.5">0.5x</button>
+              <button type="button" class="chip-btn" data-spd="0.75">0.75x</button>
+              <button type="button" class="chip-btn active" data-spd="1">1.0x</button>
+              <button type="button" class="chip-btn" data-spd="1.5">1.5x</button>
+              <button type="button" class="chip-btn" data-spd="2">2.0x</button>
+              <button type="button" class="chip-btn" data-spd="3">3.0x</button>
+              <button type="button" class="chip-btn" data-spd="5">5.0x</button>
+              <button type="button" class="chip-btn" data-spd="10">10.0x</button>
+            </div>
+          </div>
+
+          <div class="panel-top-row">
+            <label class="switch-row" style="flex:1">
+              <input type="checkbox" id="speedSyncCues" checked>
+              <span>자막 타이밍도 배속에 맞춰 자동 조정</span>
+            </label>
+          </div>
+
+          <div class="btn-row-2">
+            <button type="button" class="secondary-btn full" id="applySpeedAllBtn">모든 클립에 이 배속 적용</button>
+            <button type="button" class="chip-btn" id="resetSpeedBtn">1.0x 초기화</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- TOOL 3: SUBTITLES (DEFAULT CAPCUT INSPECTOR) -->
+      <div class="tool-panel active" id="tool-sub">
+        <div class="inspector-tabs" role="tablist">
+          <button type="button" class="ins-tab active" data-panel="text">문구·순서</button>
+          <button type="button" class="ins-tab" data-panel="style">스타일</button>
+          <button type="button" class="ins-tab" data-panel="pos">위치</button>
+          <button type="button" class="ins-tab" data-panel="timing">타이밍</button>
+        </div>
+
+        <div class="tool-scroll">
+          <!-- PANEL A: TEXT & ORDER -->
+          <div class="ins-panel active" id="panel-text">
+            <div class="selected-text-box" id="selectedTextBox">
+              <div class="sel-header">
+                <strong id="selCueLabel">자막을 선택하세요</strong>
+                <div class="sel-actions">
+                  <button type="button" class="chip-btn" id="dupCueBtn">복제</button>
+                  <button type="button" class="chip-btn danger" id="delCueBtn">삭제</button>
+                </div>
+              </div>
+              <textarea id="cueTextInput" rows="2" placeholder="선택한 자막의 문구를 입력하세요 (줄바꿈 가능)"></textarea>
+            </div>
+
+            <div class="list-head">
+              <span class="ctrl-label">자막 순서 (▲▼ 변경)</span>
+              <div class="sel-actions">
+                <button type="button" class="chip-btn accent-outline" id="tightenSoundBtn">소리 구간 맞춤</button>
+                <button type="button" class="chip-btn amber-outline" id="retranscribeBtn">AI 다시 추출</button>
+              </div>
+            </div>
+            <div class="cue-list" id="cueOrderList"></div>
+          </div>
+
+          <!-- PANEL B: PER-CUE FONT, SIZE, COLOR, OUTLINE, BG -->
+          <div class="ins-panel" id="panel-style">
+            <div class="panel-top-row">
+              <span class="panel-note">선택한 자막에만 개별 적용됩니다</span>
+              <button type="button" class="chip-btn accent-outline" id="applyStyleAllBtn">전체 자막에 적용</button>
+            </div>
+
+            <div class="ctrl-group">
+              <span class="ctrl-label">글꼴</span>
+              <div class="font-strip" id="fontStrip"></div>
+            </div>
+
+            <div class="ctrl-group">
+              <div class="slider-row">
+                <span class="ctrl-label">글자 크기</span>
+                <strong id="cueSizeVal">58</strong>
+              </div>
+              <input type="range" id="cueSizeRange" min="24" max="110" step="2" value="58">
+            </div>
+
+            <div class="ctrl-group">
+              <span class="ctrl-label">글자 색상</span>
+              <div class="swatch-row">
+                <div class="swatches" id="colorSwatches">
+                  <button type="button" class="swatch" data-color="#FFFFFF" style="background:#FFFFFF" title="흰색"></button>
+                  <button type="button" class="swatch" data-color="#FFE84D" style="background:#FFE84D" title="노랑"></button>
+                  <button type="button" class="swatch" data-color="#34D399" style="background:#34D399" title="민트"></button>
+                  <button type="button" class="swatch" data-color="#FB7185" style="background:#FB7185" title="코랄"></button>
+                  <button type="button" class="swatch" data-color="#38BDF8" style="background:#38BDF8" title="하늘"></button>
+                  <button type="button" class="swatch" data-color="#F97316" style="background:#F97316" title="오렌지"></button>
+                  <button type="button" class="swatch" data-color="#111111" style="background:#111111" title="검정"></button>
+                </div>
+                <input type="color" id="cueColorPicker" value="#FFFFFF" aria-label="직접 색상 선택">
+              </div>
+            </div>
+
+            <div class="ctrl-grid-2">
+              <div class="ctrl-group">
+                <span class="ctrl-label">외곽선 색</span>
+                <input type="color" id="cueStrokeColor" value="#000000">
+              </div>
+              <div class="ctrl-group">
+                <div class="slider-row">
+                  <span class="ctrl-label">외곽선 두께</span>
+                  <strong id="cueStrokeVal">0.08</strong>
+                </div>
+                <input type="range" id="cueStrokeRange" min="0" max="0.16" step="0.01" value="0.08">
+              </div>
+            </div>
+
+            <div class="ctrl-group">
+              <label class="switch-row">
+                <input type="checkbox" id="cueBgToggle">
+                <span>둥근 배경 박스 넣기</span>
+              </label>
+              <div class="ctrl-grid-2 hidden" id="cueBgControls">
+                <div class="ctrl-group">
+                  <span class="ctrl-label">배경색</span>
+                  <input type="color" id="cueBgColor" value="#000000">
+                </div>
+                <div class="ctrl-group">
+                  <div class="slider-row">
+                    <span class="ctrl-label">투명도</span>
+                    <strong id="cueBgAlphaVal">55%</strong>
+                  </div>
+                  <input type="range" id="cueBgAlpha" min="0.15" max="0.95" step="0.05" value="0.55">
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- PANEL C: PER-CUE POSITION -->
+          <div class="ins-panel" id="panel-pos">
+            <div class="panel-top-row">
+              <span class="panel-note">영상 위 자막을 손가락으로 끌어도 이동돼요</span>
+              <button type="button" class="chip-btn accent-outline" id="applyPosAllBtn">전체 자막에 적용</button>
+            </div>
+
+            <div class="preset-strip" id="posPresets">
+              <button type="button" class="chip-btn" data-x="0.5" data-y="0.22">상단</button>
+              <button type="button" class="chip-btn" data-x="0.5" data-y="0.50">중앙</button>
+              <button type="button" class="chip-btn" data-x="0.5" data-y="0.73">릴스 안전 하단</button>
+              <button type="button" class="chip-btn" data-x="0.5" data-y="0.86">최하단</button>
+              <button type="button" class="chip-btn" id="centerXBtn">가로 중앙</button>
+            </div>
+
+            <div class="ctrl-group">
+              <div class="slider-row">
+                <span class="ctrl-label">가로 위치 (X)</span>
+                <strong id="cuePosXVal">50%</strong>
+              </div>
+              <input type="range" id="cuePosX" min="0.08" max="0.92" step="0.01" value="0.50">
+            </div>
+
+            <div class="ctrl-group">
+              <div class="slider-row">
+                <span class="ctrl-label">세로 위치 (Y)</span>
+                <strong id="cuePosYVal">73%</strong>
+              </div>
+              <input type="range" id="cuePosY" min="0.08" max="0.92" step="0.01" value="0.73">
+            </div>
+          </div>
+
+          <!-- PANEL D: PER-CUE TIMING -->
+          <div class="ins-panel" id="panel-timing">
+            <div class="panel-top-row">
+              <span class="panel-note">길이: <strong id="cueDurLabel">0.00초</strong></span>
+              <div class="sel-actions">
+                <button type="button" class="chip-btn" id="shiftAllBackBtn">전체 -0.1s</button>
+                <button type="button" class="chip-btn" id="shiftAllFwdBtn">전체 +0.1s</button>
+              </div>
+            </div>
+
+            <div class="timing-card">
+              <div class="timing-row-head">
+                <span>시작 시각 (초)</span>
+                <button type="button" class="chip-btn accent-outline" id="setStartNowBtn">현재 재생위치로</button>
+              </div>
+              <div class="nudge-row">
+                <button type="button" class="nudge-btn" data-field="start" data-delta="-0.5">-0.5</button>
+                <button type="button" class="nudge-btn" data-field="start" data-delta="-0.1">-0.1</button>
+                <input type="number" id="cueStartInput" step="0.05" min="0">
+                <button type="button" class="nudge-btn" data-field="start" data-delta="0.1">+0.1</button>
+                <button type="button" class="nudge-btn" data-field="start" data-delta="0.5">+0.5</button>
+              </div>
+            </div>
+
+            <div class="timing-card">
+              <div class="timing-row-head">
+                <span>끝 시각 (초)</span>
+                <button type="button" class="chip-btn accent-outline" id="setEndNowBtn">현재 재생위치로</button>
+              </div>
+              <div class="nudge-row">
+                <button type="button" class="nudge-btn" data-field="end" data-delta="-0.5">-0.5</button>
+                <button type="button" class="nudge-btn" data-field="end" data-delta="-0.1">-0.1</button>
+                <input type="number" id="cueEndInput" step="0.05" min="0.1">
+                <button type="button" class="nudge-btn" data-field="end" data-delta="0.1">+0.1</button>
+                <button type="button" class="nudge-btn" data-field="end" data-delta="0.5">+0.5</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- TOOL 4: AUTO-CROP (KEEP ONLY SUBTITLED PORTIONS) -->
+      <div class="tool-panel" id="tool-crop">
+        <div class="tool-scroll">
+          <div class="crop-summary">
+            <strong id="cropPreviewTitle">자막 있는 구간만 자동 크롭</strong>
+            <span id="cropPreviewDesc">자막이 없는 빈 구간을 잘라내고 자막이 있는 영상만 자연스럽게 이어 붙입니다.</span>
+          </div>
+
+          <div class="ctrl-grid-2">
+            <div class="ctrl-group">
+              <div class="slider-row">
+                <span class="ctrl-label">앞뒤 여백</span>
+                <strong id="cropPadVal">0.08초</strong>
+              </div>
+              <input type="range" id="cropPadRange" min="0" max="0.30" step="0.02" value="0.08">
+            </div>
+            <div class="ctrl-group">
+              <div class="slider-row">
+                <span class="ctrl-label">짧은 간격 유지</span>
+                <strong id="cropMergeVal">0.15초</strong>
+              </div>
+              <input type="range" id="cropMergeRange" min="0" max="0.50" step="0.05" value="0.15">
+            </div>
+          </div>
+
+          <div class="btn-row-2">
+            <button type="button" class="primary-btn full" id="runAutoCropBtn">자막 구간만 자동 크롭 실행</button>
+            <button type="button" class="secondary-btn" id="undoAutoCropBtn" disabled>원본 복원</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 4. CAPCUT BOTTOM ICON TOOLBAR -->
+    <nav class="cc-bottom-bar" aria-label="편집 도구">
+      <button type="button" class="cc-nav-btn" data-tool="edit">
+        <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="6" cy="18" r="3"/><line x1="20" y1="4" x2="8.12" y2="15.88"/><line x1="14.47" y1="14.48" x2="20" y2="20"/><line x1="8.12" y1="8.12" x2="12" y2="12"/></svg>
+        <span>편집</span>
+      </button>
+      <button type="button" class="cc-nav-btn" data-tool="speed">
+        <svg viewBox="0 0 24 24"><path d="M12 14l4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/></svg>
+        <span>속도</span>
+      </button>
+      <button type="button" class="cc-nav-btn active" data-tool="sub">
+        <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 9h8"/><path d="M12 9v7"/></svg>
+        <span>자막</span>
+      </button>
+      <button type="button" class="cc-nav-btn" data-tool="crop">
+        <svg viewBox="0 0 24 24"><path d="M6 2v14a2 2 0 0 0 2 2h14"/><path d="M18 22V8a2 2 0 0 0-2-2H2"/></svg>
+        <span>자동크롭</span>
+      </button>
+      <button type="button" class="cc-nav-btn" id="bottomAiBtn">
+        <svg viewBox="0 0 24 24"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
+        <span>AI설정</span>
+      </button>
+    </nav>
+  </main>
+
+  <!-- PROJECTS DRAWER -->
+  <div class="modal-backdrop hidden" id="drawerModal">
+    <aside class="drawer">
+      <div class="drawer-head">
+        <h2>내 프로젝트</h2>
+        <button type="button" class="icon-btn" id="closeDrawerBtn" aria-label="닫기">✕</button>
+      </div>
+      <button type="button" class="primary-btn full" id="newProjectBtn">+ 새 프로젝트 만들기</button>
+      <div id="drawerList" class="recent-list"></div>
+    </aside>
+  </div>
+
+  <!-- AI SETTINGS BOTTOM SHEET -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="sheet">
+      <div class="drawer-head">
+        <h2>AI 음성 인식 설정</h2>
+        <button type="button" class="icon-btn" id="closeSettingsBtn" aria-label="닫기">✕</button>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">기본 AI 엔진</span>
+        <div class="engine-pills" id="settingsEnginePills">
+          <button type="button" class="engine-btn" data-engine="local">
+            <strong>기기 내 무료 AI</strong>
+            <span>키 불필요 · 로컬 처리</span>
+          </button>
+          <button type="button" class="engine-btn" data-engine="groq">
+            <strong>Groq 무료 1초</strong>
+            <span>whisper-large-v3-turbo</span>
+          </button>
+        </div>
+      </div>
+
+      <label class="switch-row">
+        <input type="checkbox" id="settingsSoundOnlyToggle" checked>
+        <span>소리나는 기간 동안만 자막 표시 (VAD 정밀 컷)</span>
+      </label>
+
+      <div class="ctrl-group">
+        <div class="slider-row">
+          <span class="ctrl-label">Groq 무료 API 키 (추천 · 1초 초고속)</span>
+          <a class="inline-link" href="https://console.groq.com/keys" target="_blank" rel="noopener noreferrer">무료 키 발급 ↗</a>
+        </div>
+        <div class="key-row">
+          <input type="password" id="groqKeyInput" placeholder="gsk_... (한 번만 입력)" autocomplete="off" spellcheck="false">
+          <button type="button" class="chip-btn" id="toggleKeyVisBtn">보기</button>
+        </div>
+      </div>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">기기 내 AI 모델 (API 키 없이 쓸 때)</span>
+        <select id="localModelSelect">
+          <option value="Xenova/whisper-base">빠른 기본형 (whisper-base · 약 75MB)</option>
+          <option value="Xenova/whisper-small">고정확도형 (whisper-small · 약 240MB)</option>
+        </select>
+      </div>
+
+      <div class="info-box">
+        <strong>개인정보 보호 안내</strong><br>
+        • API 키와 영상은 내 스마트폰 브라우저 안에만 저장됩니다.<br>
+        • <strong>소리 구간 정밀 자막</strong>: 음성 파형을 0.01초 단위로 분석해 실제 소리가 나는 구간에만 자막이 표시됩니다.
+      </div>
+
+      <div class="btn-row-2">
+        <button type="button" class="primary-btn full" id="saveSettingsBtn">설정 저장</button>
+        <button type="button" class="secondary-btn" id="clearKeyBtn">키 삭제</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- EXPORT BOTTOM SHEET -->
+  <div class="modal-backdrop hidden" id="exportModal">
+    <div class="sheet">
+      <div class="drawer-head">
+        <h2>영상 내보내기</h2>
+        <button type="button" class="icon-btn" id="closeExportBtn" aria-label="닫기">✕</button>
+      </div>
+      <p class="panel-note" id="exportMetaNote">모든 클립 합치기·배속·자동크롭·자막을 한 번에 입혀 저장합니다.</p>
+
+      <div class="ctrl-group">
+        <span class="ctrl-label">출력 화질</span>
+        <div class="preset-strip" id="qualityPresets">
+          <button type="button" class="chip-btn active" data-q="original">원본 화질 (추천)</button>
+          <button type="button" class="chip-btn" data-q="720p">빠른 공유 (720p)</button>
+        </div>
+      </div>
+
+      <label class="switch-row">
+        <input type="checkbox" id="exportBoostAudio">
+        <span>목소리 음량 키우기 (+4dB)</span>
+      </label>
+
+      <label class="switch-row">
+        <input type="checkbox" id="exportMuteHighSpeed" checked>
+        <span>4배속 초과 구간은 오디오 자동 음소거 (깨짐 방지)</span>
+      </label>
+
+      <div class="progress-box hidden" id="exportProgressBox">
+        <div class="progress-meta">
+          <span id="exportProgressLabel">영상 합성 중 (화면 켜둠 유지)...</span>
+          <span id="exportProgressPct">0%</span>
+        </div>
+        <div class="progress-track">
+          <div class="progress-fill" id="exportProgressFill"></div>
+        </div>
+      </div>
+
+      <button type="button" class="primary-btn full" id="startExportBtn">완성 영상 만들기 (MP4)</button>
+      <button type="button" class="secondary-btn full" id="quickSrtBtn">자막 파일 (.srt)만 바로 받기</button>
+
+      <div class="export-result hidden" id="exportResultBox">
+        <p class="done-note" id="exportDoneNote">완성되었습니다!</p>
+        <button type="button" class="dl-link share hidden" id="shareVideoBtn">공유 / 갤러리 저장</button>
+        <div class="export-dl-grid">
+          <a class="dl-link primary" id="dlVideoBtn" href="#" download="autosub.mp4">영상 저장</a>
+          <a class="dl-link" id="dlSrtBtn" href="#" download="autosub.srt">자막 파일 (.srt)</a>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast hidden" id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="./app.js"></script>
+</body>
+</html>
