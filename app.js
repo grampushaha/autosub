@@ -196,11 +196,161 @@ const state = {
   lastFallbackSeekPerf: 0,
   lastLiveSubKey: '',
   videoFrameSelected: false,
+  undoStack: [],
+  redoStack: [],
+  lastGestureKey: '',
+  lastGesturePerf: 0,
 };
 
 const $ = (s) => document.querySelector(s);
 const $$ = (s) => Array.from(document.querySelectorAll(s));
-const vid = $('#videoPlayer');
+
+// Dual ping-pong video elements for 0ms stutter-free multi-clip / auto-crop preview!
+const vidSlots = [$('#videoPlayer'), $('#videoPlayerB')];
+const slotInfo = [
+  { mediaId: null, preClipId: null, preSrcStart: -1, preReady: false, unlocked: false, unlocking: false },
+  { mediaId: null, preClipId: null, preSrcStart: -1, preReady: false, unlocked: false, unlocking: false },
+];
+let activeSlotIdx = 0;
+function activeVid() { return vidSlots[activeSlotIdx]; }
+function standbySlotIdx() { return 1 - activeSlotIdx; }
+function standbyVid() { return vidSlots[standbySlotIdx()]; }
+function activeSlotMeta() { return slotInfo[activeSlotIdx]; }
+function standbySlotMeta() { return slotInfo[standbySlotIdx()]; }
+
+function resetVideoSlots() {
+  vidSlots.forEach((v, i) => {
+    try { v.pause(); } catch { /* ignore */ }
+    v.removeAttribute('src');
+    try { v.load(); } catch { /* ignore */ }
+    v.classList.toggle('active', i === 0);
+    slotInfo[i].mediaId = null;
+    slotInfo[i].preClipId = null;
+    slotInfo[i].preSrcStart = -1;
+    slotInfo[i].preReady = false;
+    slotInfo[i].unlocking = false;
+  });
+  activeSlotIdx = 0;
+}
+
+function invalidateStandbyPrebuffer() {
+  slotInfo.forEach((m) => {
+    m.preClipId = null;
+    m.preSrcStart = -1;
+    m.preReady = false;
+  });
+}
+
+// ── UNDO / REDO HISTORY ENGINE (UP TO 40 STEPS) ──
+const MAX_HISTORY = 40;
+
+function captureSnapshot(label = '작업') {
+  return {
+    label,
+    clips: state.clips.map((c) => ({ ...c })),
+    cues: state.cues.map((c) => ({ ...c })),
+    selectedClipId: state.selectedClipId,
+    selectedCueId: state.selectedCueId,
+    currentTime: state.currentTime,
+    autoCropBackup: state.project?.autoCropBackup
+      ? {
+          clips: state.project.autoCropBackup.clips.map((c) => ({ ...c })),
+          cues: state.project.autoCropBackup.cues.map((c) => ({ ...c })),
+        }
+      : null,
+  };
+}
+
+function syncHistoryButtons() {
+  const u = $('#undoBtn');
+  const r = $('#redoBtn');
+  if (u) u.disabled = state.undoStack.length === 0;
+  if (r) r.disabled = state.redoStack.length === 0;
+}
+
+function clearHistory() {
+  state.undoStack = [];
+  state.redoStack = [];
+  state.lastGestureKey = '';
+  state.lastGesturePerf = 0;
+  syncHistoryButtons();
+}
+
+function pushUndoSnapshot(label = '작업') {
+  if (!state.project) return;
+  state.lastGestureKey = '';
+  state.undoStack.push(captureSnapshot(label));
+  if (state.undoStack.length > MAX_HISTORY) state.undoStack.shift();
+  state.redoStack = [];
+  syncHistoryButtons();
+}
+
+function pushUndoGesture(gestureKey, label = '편집') {
+  if (!state.project) return;
+  const now = performance.now();
+  if (state.lastGestureKey === gestureKey && now - state.lastGesturePerf < 900) {
+    state.lastGesturePerf = now;
+    return;
+  }
+  state.undoStack.push(captureSnapshot(label));
+  if (state.undoStack.length > MAX_HISTORY) state.undoStack.shift();
+  state.redoStack = [];
+  state.lastGestureKey = gestureKey;
+  state.lastGesturePerf = now;
+  syncHistoryButtons();
+}
+
+function applySnapshot(snap) {
+  pauseTimeline();
+  state.clips = snap.clips.map((c) => ({ ...c }));
+  state.cues = snap.cues.map((c) => ({ ...c }));
+  state.selectedClipId = snap.selectedClipId && state.clips.some((c) => c.id === snap.selectedClipId)
+    ? snap.selectedClipId
+    : (state.clips[0]?.id || null);
+  state.selectedCueId = snap.selectedCueId && state.cues.some((c) => c.id === snap.selectedCueId)
+    ? snap.selectedCueId
+    : (state.cues[0]?.id || null);
+  if (state.project) {
+    state.project.autoCropBackup = snap.autoCropBackup
+      ? {
+          clips: snap.autoCropBackup.clips.map((c) => ({ ...c })),
+          cues: snap.autoCropBackup.cues.map((c) => ({ ...c })),
+        }
+      : null;
+  }
+  invalidateStandbyPrebuffer();
+  const dur = totalTimelineDuration();
+  setTimelineTime(Math.min(dur, snap.currentTime ?? state.currentTime), { syncScroll: true });
+  renderAllEditorViews();
+  refreshWaveformAsync();
+  scheduleSave();
+}
+
+function performUndo() {
+  if (!state.undoStack.length) {
+    toast('실행 취소할 작업이 없습니다.');
+    return;
+  }
+  const snap = state.undoStack.pop();
+  state.redoStack.push(captureSnapshot(snap.label));
+  state.lastGestureKey = '';
+  applySnapshot(snap);
+  syncHistoryButtons();
+  toast(`실행 취소: ${snap.label}`);
+}
+
+function performRedo() {
+  if (!state.redoStack.length) {
+    toast('다시 실행할 작업이 없습니다.');
+    return;
+  }
+  const snap = state.redoStack.pop();
+  state.undoStack.push(captureSnapshot(snap.label));
+  state.lastGestureKey = '';
+  applySnapshot(snap);
+  syncHistoryButtons();
+  toast(`다시 실행: ${snap.label}`);
+}
 
 if ('serviceWorker' in navigator) {
   navigator.serviceWorker.register('./sw.js').catch(() => {});
@@ -314,7 +464,8 @@ function renderFontStrip() {
   $$('.font-pill').forEach((btn) => {
     btn.addEventListener('click', () => {
       const c = selectedCue();
-      if (!c) return;
+      if (!c || c.font === btn.dataset.font) return;
+      pushUndoSnapshot('글꼴 변경');
       c.font = btn.dataset.font;
       renderFontStrip();
       renderLiveSubtitles();
@@ -587,6 +738,7 @@ function normalizeProject(proj) {
 }
 
 function revokeAllMediaUrls() {
+  resetVideoSlots();
   for (const u of state.mediaUrls.values()) URL.revokeObjectURL(u);
   state.mediaUrls.clear();
   state.mediaThumbs.clear();
@@ -608,6 +760,8 @@ async function openProject(pid) {
   pauseTimeline();
   revokeAllMediaUrls();
   clearExportOutputs();
+  clearHistory();
+  setVideoFrameSelected(false);
 
   state.projectId = proj.id;
   state.project = proj;
@@ -683,11 +837,17 @@ function setVideoFrameSelected(on) {
   }
 }
 
-function applyVideoFrameTransform(clip) {
+function setSlotTransform(vEl, clip) {
+  if (!vEl) return;
   const s = Math.max(0.5, Math.min(4.0, Number(clip?.scale) || 1));
   const px = Number(clip?.panX) || 0;
   const py = Number(clip?.panY) || 0;
-  vid.style.transform = `translate(${(px * 100).toFixed(2)}%, ${(py * 100).toFixed(2)}%) scale(${s.toFixed(4)})`;
+  vEl.style.transform = `translate(${(px * 100).toFixed(2)}%, ${(py * 100).toFixed(2)}%) scale(${s.toFixed(4)})`;
+}
+
+function applyVideoFrameTransform(clip) {
+  const s = Math.max(0.5, Math.min(4.0, Number(clip?.scale) || 1));
+  setSlotTransform(activeVid(), clip);
   const pctText = `${Math.round(s * 100)}%`;
   const hudVal = $('#hudZoomVal');
   if (hudVal) hudVal.textContent = pctText;
@@ -699,6 +859,7 @@ function applyVideoFrameTransform(clip) {
 
 function setClipTransform(clip, { scale, panX, panY }) {
   if (!clip) return;
+  pushUndoGesture('zoom_' + clip.id, '화면 확대/이동');
   const s = Number(Math.max(0.5, Math.min(4.0, Number(scale ?? clip.scale ?? 1))).toFixed(3));
   const maxPan = Math.max(0.45, (s - 1) * 0.55 + 0.35);
   const px = Number(Math.max(-maxPan, Math.min(maxPan, Number(panX ?? clip.panX ?? 0))).toFixed(4));
@@ -754,15 +915,133 @@ function drawWaveformCanvas() {
   }
 }
 
-// ── VIRTUAL MULTI-CLIP PREVIEW PLAYER (0.5x ~ 10.0x) ──
-function ensureVideoSourceForMedia(mediaId) {
-  if (state.loadedMediaId === mediaId && vid.src) return false;
+// ── DUAL-BUFFER ZERO-STUTTER MULTI-CLIP PREVIEW PLAYER (0.5x ~ 10.0x) ──
+function ensureSlotMedia(slotIdx, mediaId) {
+  const v = vidSlots[slotIdx];
+  const meta = slotInfo[slotIdx];
+  if (meta.mediaId === mediaId && v.src) return false;
   const url = state.mediaUrls.get(mediaId);
   if (!url) return false;
-  state.loadedMediaId = mediaId;
-  vid.src = url;
-  vid.load();
+  meta.mediaId = mediaId;
+  meta.preClipId = null;
+  meta.preReady = false;
+  v.src = url;
+  v.load();
+  if (slotIdx === activeSlotIdx) state.loadedMediaId = mediaId;
   return true;
+}
+
+function clipsAreContiguous(prevItem, nextItem) {
+  if (!prevItem || !nextItem) return false;
+  return (
+    prevItem.clip.mediaId === nextItem.clip.mediaId &&
+    Math.abs(prevItem.srcEnd - nextItem.srcStart) < 0.08 &&
+    Math.abs(prevItem.spd - nextItem.spd) < 0.04
+  );
+}
+
+// Pre-decode & pre-seek the upcoming cut clip on the hidden standby <video> for 0ms cut swap!
+function prebufferNextClip(startIdx) {
+  const { items } = getClipLayout();
+  let targetIdx = startIdx;
+  while (targetIdx < items.length && targetIdx > 0 && clipsAreContiguous(items[targetIdx - 1], items[targetIdx])) {
+    targetIdx++;
+  }
+  const nextItem = items[targetIdx];
+  const sIdx = standbySlotIdx();
+  const sVid = vidSlots[sIdx];
+  const sMeta = slotInfo[sIdx];
+  if (!nextItem || sMeta.unlocking) return;
+
+  setSlotTransform(sVid, nextItem.clip);
+  if (
+    sMeta.preClipId === nextItem.clip.id &&
+    sMeta.mediaId === nextItem.clip.mediaId &&
+    Math.abs(sMeta.preSrcStart - nextItem.srcStart) < 0.03 &&
+    sMeta.preReady &&
+    sVid.readyState >= 2
+  ) {
+    return;
+  }
+
+  try { sVid.pause(); } catch { /* ignore */ }
+  const switched = ensureSlotMedia(sIdx, nextItem.clip.mediaId);
+  sMeta.preClipId = nextItem.clip.id;
+  sMeta.preSrcStart = nextItem.srcStart;
+  sMeta.preReady = false;
+
+  const parkAtStart = () => {
+    // Abort if this slot became active or target changed meanwhile
+    if (sIdx === activeSlotIdx || sMeta.preClipId !== nextItem.clip.id) return;
+    sVid.muted = nextItem.spd > 4.0;
+    sVid.preservesPitch = true;
+    try { sVid.playbackRate = nextItem.spd; } catch { /* ignore */ }
+    setSlotTransform(sVid, nextItem.clip);
+
+    const markReady = () => {
+      if (sIdx !== activeSlotIdx && sMeta.preClipId === nextItem.clip.id) {
+        sMeta.preReady = true;
+      }
+    };
+
+    if (Math.abs((sVid.currentTime || 0) - nextItem.srcStart) <= 0.04 && sVid.readyState >= 2) {
+      markReady();
+    } else {
+      sVid.addEventListener('seeked', markReady, { once: true });
+      try { sVid.currentTime = nextItem.srcStart; } catch { markReady(); }
+      setTimeout(() => {
+        if (sIdx !== activeSlotIdx && sMeta.preClipId === nextItem.clip.id && sVid.readyState >= 2 && !sVid.seeking) {
+          markReady();
+        }
+      }, 280);
+    }
+  };
+
+  if (switched || sVid.readyState < 1) {
+    sVid.addEventListener('loadedmetadata', parkAtStart, { once: true });
+  } else {
+    parkAtStart();
+  }
+}
+
+// Unlock standby <video> inside user's Play tap so later clip swaps play with audio on mobile!
+function unlockStandbyInsideGesture(curItemIdx) {
+  const sIdx = standbySlotIdx();
+  const sVid = vidSlots[sIdx];
+  const sMeta = slotInfo[sIdx];
+  if (sMeta.unlocked || sMeta.unlocking) {
+    prebufferNextClip(curItemIdx + 1);
+    return;
+  }
+  const { items } = getClipLayout();
+  const seedItem = items[curItemIdx + 1] || items[curItemIdx];
+  if (!seedItem) return;
+
+  ensureSlotMedia(sIdx, seedItem.clip.mediaId);
+  sMeta.unlocking = true;
+  sVid.muted = true;
+  const finishUnlock = () => {
+    try { sVid.pause(); } catch { /* ignore */ }
+    sMeta.unlocked = true;
+    sMeta.unlocking = false;
+    sMeta.preClipId = null;
+    sMeta.preReady = false;
+    prebufferNextClip(curItemIdx + 1);
+  };
+  try {
+    const p = sVid.play();
+    if (p && typeof p.then === 'function') {
+      p.then(finishUnlock).catch(() => {
+        sMeta.unlocking = false;
+        prebufferNextClip(curItemIdx + 1);
+      });
+    } else {
+      finishUnlock();
+    }
+  } catch {
+    sMeta.unlocking = false;
+    prebufferNextClip(curItemIdx + 1);
+  }
 }
 
 function updateStageSpeedPill(spd) {
@@ -791,32 +1070,100 @@ function setTimelineTime(t, { syncScroll = true } = {}) {
   state.currentTime = Math.max(0, Math.min(dur, Number(t) || 0));
   const loc = locateTimelineTime(state.currentTime);
   if (loc) {
-    const switched = ensureVideoSourceForMedia(loc.item.clip.mediaId);
+    const v = activeVid();
+    const switched = ensureSlotMedia(activeSlotIdx, loc.item.clip.mediaId);
     updateStageSpeedPill(loc.item.spd);
     applyVideoFrameTransform(loc.item.clip);
     const applySeek = () => {
       try {
-        if (Math.abs((vid.currentTime || 0) - loc.srcTime) > 0.025) {
-          vid.currentTime = loc.srcTime;
+        if (Math.abs((v.currentTime || 0) - loc.srcTime) > 0.025) {
+          v.currentTime = loc.srcTime;
         }
       } catch { /* ignore */ }
     };
     if (switched) {
-      vid.addEventListener('loadedmetadata', () => {
+      v.addEventListener('loadedmetadata', () => {
         fitOverlayStage();
         applySeek();
       }, { once: true });
-    } else if (vid.readyState >= 1) {
+    } else if (v.readyState >= 1) {
       applySeek();
     }
+    prebufferNextClip(loc.item.idx + 1);
   }
   updateTimeDisplay();
   if (syncScroll) syncScrollToPlayhead();
   renderLiveSubtitles(true);
 }
 
+function playElementGuarded(vEl, tok) {
+  const p = vEl.play();
+  if (p && typeof p.then === 'function') {
+    p.then(() => {
+      if (!state.isPlaying || tok !== state.playToken || vEl !== activeVid()) {
+        try { vEl.pause(); } catch { /* ignore */ }
+      }
+    }).catch(() => {
+      if (!state.isPlaying || tok !== state.playToken || vEl !== activeVid()) return;
+      vEl.muted = true;
+      const p2 = vEl.play();
+      if (p2 && typeof p2.then === 'function') {
+        p2.then(() => {
+          if (!state.isPlaying || tok !== state.playToken || vEl !== activeVid()) {
+            try { vEl.pause(); } catch { /* ignore */ }
+          }
+        }).catch(() => {
+          if (tok === state.playToken) state.nativeRateOk = false;
+        });
+      }
+    });
+  }
+}
+
+// Instant 0ms ping-pong swap onto the already-decoded standby <video>!
+function swapToStandbyForClip(nextItem) {
+  const oldIdx = activeSlotIdx;
+  const newIdx = standbySlotIdx();
+  activeSlotIdx = newIdx;
+
+  const newV = vidSlots[newIdx];
+  const oldV = vidSlots[oldIdx];
+  const tok = ++state.playToken;
+
+  state.nativePlayClipId = nextItem.clip.id;
+  state.nativeRateOk = true;
+  state.clipSeeking = false;
+  state.seekTargetSrc = nextItem.srcStart;
+  state.seekStartedPerf = performance.now();
+  state.loadedMediaId = slotInfo[newIdx].mediaId;
+
+  newV.muted = nextItem.spd > 4.0;
+  newV.preservesPitch = true;
+  try {
+    newV.playbackRate = nextItem.spd;
+  } catch {
+    state.nativeRateOk = false;
+  }
+  applyVideoFrameTransform(nextItem.clip);
+  updateStageSpeedPill(nextItem.spd);
+
+  // Flip GPU layer visibility atomically + start playing pre-buffered frame immediately!
+  newV.classList.add('active');
+  oldV.classList.remove('active');
+  if (state.nativeRateOk) {
+    playElementGuarded(newV, tok);
+  }
+  try { oldV.pause(); } catch { /* ignore */ }
+
+  // Immediately pre-buffer the clip AFTER nextItem onto the now-standby oldV!
+  slotInfo[oldIdx].preClipId = null;
+  slotInfo[oldIdx].preReady = false;
+  prebufferNextClip(nextItem.idx + 1);
+}
+
 function startClipNativePlay(loc) {
   const { item, srcTime } = loc;
+  const v = activeVid();
   const tok = ++state.playToken;
   state.nativePlayClipId = item.clip.id;
   state.nativeRateOk = true;
@@ -825,69 +1172,45 @@ function startClipNativePlay(loc) {
   updateStageSpeedPill(item.spd);
   applyVideoFrameTransform(item.clip);
 
-  const sameMedia = state.loadedMediaId === item.clip.mediaId && Boolean(vid.src);
+  const sameMedia = activeSlotMeta().mediaId === item.clip.mediaId && Boolean(v.src);
   const canContinueSeamlessly =
     sameMedia &&
-    !vid.paused &&
-    !vid.ended &&
-    vid.readyState >= 2 &&
-    Math.abs((vid.currentTime || 0) - srcTime) < 0.16;
+    !v.paused &&
+    !v.ended &&
+    v.readyState >= 2 &&
+    Math.abs((v.currentTime || 0) - srcTime) < 0.16;
 
-  vid.muted = item.spd > 4.0;
-  vid.preservesPitch = true;
+  v.muted = item.spd > 4.0;
+  v.preservesPitch = true;
   try {
-    vid.playbackRate = item.spd;
+    v.playbackRate = item.spd;
   } catch {
     state.nativeRateOk = false;
   }
 
   if (canContinueSeamlessly && state.nativeRateOk) {
     state.clipSeeking = false;
+    prebufferNextClip(item.idx + 1);
     return;
   }
 
-  const switched = ensureVideoSourceForMedia(item.clip.mediaId);
+  const switched = ensureSlotMedia(activeSlotIdx, item.clip.mediaId);
   state.clipSeeking = true;
 
-  const startPlayGuarded = () => {
-    if (!state.isPlaying || tok !== state.playToken || !state.nativeRateOk) return;
-    const p = vid.play();
-    if (p && typeof p.then === 'function') {
-      p.then(() => {
-        if (!state.isPlaying || tok !== state.playToken) {
-          try { vid.pause(); } catch { /* ignore */ }
-        }
-      }).catch(() => {
-        if (!state.isPlaying || tok !== state.playToken) return;
-        vid.muted = true;
-        const p2 = vid.play();
-        if (p2 && typeof p2.then === 'function') {
-          p2.then(() => {
-            if (!state.isPlaying || tok !== state.playToken) {
-              try { vid.pause(); } catch { /* ignore */ }
-            }
-          }).catch(() => {
-            if (tok === state.playToken) state.nativeRateOk = false;
-          });
-        }
-      });
-    }
-  };
-
   const launch = () => {
-    if (!state.isPlaying || tok !== state.playToken) return;
-    vid.muted = item.spd > 4.0;
-    vid.preservesPitch = true;
+    if (!state.isPlaying || tok !== state.playToken || v !== activeVid()) return;
+    v.muted = item.spd > 4.0;
+    v.preservesPitch = true;
     try {
-      vid.playbackRate = item.spd;
+      v.playbackRate = item.spd;
     } catch {
       state.nativeRateOk = false;
     }
 
-    const needSeek = vid.ended || Math.abs((vid.currentTime || 0) - srcTime) > 0.04;
+    const needSeek = v.ended || Math.abs((v.currentTime || 0) - srcTime) > 0.04;
     if (needSeek) {
       state.seekStartedPerf = performance.now();
-      try { vid.currentTime = srcTime; } catch { /* ignore */ }
+      try { v.currentTime = srcTime; } catch { /* ignore */ }
     }
 
     const finishSeek = () => {
@@ -898,10 +1221,9 @@ function startClipNativePlay(loc) {
     };
 
     if (needSeek) {
-      vid.addEventListener('seeked', finishSeek, { once: true });
-      // Safety fallback if browser completes seek synchronously without firing seeked
+      v.addEventListener('seeked', finishSeek, { once: true });
       setTimeout(() => {
-        if (tok === state.playToken && state.clipSeeking && !vid.seeking && Math.abs((vid.currentTime || 0) - srcTime) < 0.35) {
+        if (tok === state.playToken && state.clipSeeking && !v.seeking && Math.abs((v.currentTime || 0) - srcTime) < 0.35) {
           finishSeek();
         }
       }, 120);
@@ -910,13 +1232,14 @@ function startClipNativePlay(loc) {
       finishSeek();
     }
 
-    startPlayGuarded();
+    if (state.nativeRateOk) playElementGuarded(v, tok);
+    prebufferNextClip(item.idx + 1);
   };
 
-  if (switched || vid.readyState < 1) {
-    vid.addEventListener('loadedmetadata', launch, { once: true });
+  if (switched || v.readyState < 1) {
+    v.addEventListener('loadedmetadata', launch, { once: true });
     setTimeout(() => {
-      if (state.isPlaying && tok === state.playToken && state.clipSeeking && vid.readyState >= 1) {
+      if (state.isPlaying && tok === state.playToken && state.clipSeeking && v.readyState >= 1) {
         launch();
       }
     }, 600);
@@ -925,11 +1248,14 @@ function startClipNativePlay(loc) {
   }
 }
 
-// Hard safety guard: video element can NEVER keep playing when timeline is paused
-vid.addEventListener('playing', () => {
-  if (!state.isPlaying) {
-    try { vid.pause(); } catch { /* ignore */ }
-  }
+// Hard safety guard on BOTH video slots: neither can ever play out-of-turn!
+vidSlots.forEach((vEl, idx) => {
+  vEl.addEventListener('playing', () => {
+    if (slotInfo[idx].unlocking) return;
+    if (!state.isPlaying || idx !== activeSlotIdx) {
+      try { vEl.pause(); } catch { /* ignore */ }
+    }
+  });
 });
 
 function playTimeline() {
@@ -946,7 +1272,10 @@ function playTimeline() {
   state.lastTickPerf = performance.now();
 
   const loc = locateTimelineTime(state.currentTime);
-  if (loc) startClipNativePlay(loc);
+  if (loc) {
+    startClipNativePlay(loc);
+    unlockStandbyInsideGesture(loc.item.idx);
+  }
 
   cancelAnimationFrame(state.rafId);
   state.rafId = requestAnimationFrame(playbackTick);
@@ -958,7 +1287,9 @@ function pauseTimeline() {
   state.clipSeeking = false;
   state.nativePlayClipId = null;
   cancelAnimationFrame(state.rafId);
-  try { vid.pause(); } catch { /* ignore */ }
+  vidSlots.forEach((vEl) => {
+    try { vEl.pause(); } catch { /* ignore */ }
+  });
   $('#playPauseBtn').textContent = '▶';
 }
 
@@ -974,6 +1305,7 @@ function playbackTick(now) {
     return;
   }
   const { item } = loc;
+  const v = activeVid();
 
   if (state.nativePlayClipId !== item.clip.id) {
     startClipNativePlay(loc);
@@ -982,12 +1314,12 @@ function playbackTick(now) {
   }
 
   // Wait cleanly while video decoder completes seek/load (never read stale pre-seek currentTime!)
-  if (state.clipSeeking || vid.seeking || vid.readyState < 2) {
+  if (state.clipSeeking || v.seeking || v.readyState < 2) {
     if (
       state.clipSeeking &&
-      !vid.seeking &&
-      vid.readyState >= 2 &&
-      Math.abs((vid.currentTime || 0) - (state.seekTargetSrc ?? item.srcStart)) < 0.35
+      !v.seeking &&
+      v.readyState >= 2 &&
+      Math.abs((v.currentTime || 0) - (state.seekTargetSrc ?? item.srcStart)) < 0.35
     ) {
       state.clipSeeking = false;
     } else {
@@ -1000,29 +1332,30 @@ function playbackTick(now) {
   if (
     now - (state.seekStartedPerf || 0) < 600 &&
     state.currentTime < item.tlEnd - 0.4 &&
-    (vid.ended || (vid.currentTime || 0) >= item.srcEnd - 0.1)
+    (v.ended || (v.currentTime || 0) >= item.srcEnd - 0.1)
   ) {
     state.rafId = requestAnimationFrame(playbackTick);
     return;
   }
 
   if (state.nativeRateOk) {
-    if (vid.ended || (vid.currentTime || 0) >= item.srcEnd - 0.015) {
+    if (v.ended || (v.currentTime || 0) >= item.srcEnd - 0.02) {
       state.currentTime = item.tlEnd;
-    } else if (!vid.paused) {
-      const mapped = item.tlStart + ((vid.currentTime || item.srcStart) - item.srcStart) / item.spd;
+    } else if (!v.paused) {
+      const mapped = item.tlStart + ((v.currentTime || item.srcStart) - item.srcStart) / item.spd;
       if (Number.isFinite(mapped)) {
         state.currentTime = Math.max(item.tlStart, Math.min(item.tlEnd, mapped));
       }
-    } else {
-      vid.play().catch(() => { state.nativeRateOk = false; });
+    } else if (now - (state.seekStartedPerf || 0) > 180) {
+      state.seekStartedPerf = now;
+      playElementGuarded(v, state.playToken);
     }
   } else {
     state.currentTime += dt;
     const nextLoc = locateTimelineTime(state.currentTime);
-    if (nextLoc && !vid.seeking && now - state.lastFallbackSeekPerf >= 80) {
+    if (nextLoc && !v.seeking && now - state.lastFallbackSeekPerf >= 80) {
       state.lastFallbackSeekPerf = now;
-      try { vid.currentTime = nextLoc.srcTime; } catch { /* ignore */ }
+      try { v.currentTime = nextLoc.srcTime; } catch { /* ignore */ }
     }
   }
 
@@ -1035,12 +1368,31 @@ function playbackTick(now) {
     return;
   }
 
-  // Advance seamlessly to next clip when crossing clip boundary
-  if (state.currentTime >= item.tlEnd - 0.015) {
+  // Advance seamlessly to next clip when crossing clip boundary (0ms ping-pong swap!)
+  if (state.currentTime >= item.tlEnd - 0.025) {
     const nextItem = items[item.idx + 1];
     if (nextItem) {
       state.currentTime = nextItem.tlStart + 0.005;
-      startClipNativePlay({ item: nextItem, localTl: 0.005, srcTime: nextItem.srcStart });
+      const sMeta = standbySlotMeta();
+      const sVid = standbyVid();
+      if (clipsAreContiguous(item, nextItem) && state.nativeRateOk && !v.paused && !v.ended) {
+        // Same media continuing cleanly — zero swap, zero seek!
+        state.nativePlayClipId = nextItem.clip.id;
+        applyVideoFrameTransform(nextItem.clip);
+        updateStageSpeedPill(nextItem.spd);
+        prebufferNextClip(nextItem.idx + 1);
+      } else if (
+        sMeta.preClipId === nextItem.clip.id &&
+        sMeta.mediaId === nextItem.clip.mediaId &&
+        sVid.readyState >= 2 &&
+        !sVid.seeking &&
+        Math.abs((sVid.currentTime || 0) - nextItem.srcStart) < 0.18
+      ) {
+        // Pre-buffered standby video is hot and ready — instant 0ms GPU swap!
+        swapToStandbyForClip(nextItem);
+      } else {
+        startClipNativePlay({ item: nextItem, localTl: 0.005, srcTime: nextItem.srcStart });
+      }
     } else {
       pauseTimeline();
       return;
@@ -1103,6 +1455,7 @@ async function runTranscription(proj, hintPrompt = '') {
       return;
     }
 
+    if (state.cues.length) pushUndoSnapshot('AI 자막 추출');
     state.cues = cues;
     state.selectedCueId = cues[0]?.id || null;
     await saveNow();
@@ -1129,8 +1482,9 @@ function fitOverlayStage() {
   const vr = vp.getBoundingClientRect();
   if (!vr.width || !vr.height) return;
 
-  const vw = state.project?.width || vid.videoWidth || 720;
-  const vh = state.project?.height || vid.videoHeight || 1280;
+  const v = activeVid();
+  const vw = state.project?.width || v.videoWidth || 720;
+  const vh = state.project?.height || v.videoHeight || 1280;
   const scale = Math.min(vr.width / vw, vr.height / vh);
   const dw = vw * scale;
   const dh = vh * scale;
@@ -1207,8 +1561,13 @@ function attachCanvasDrag(el, cue) {
     const startY = e.clientY;
     const origX = cue.x ?? 0.5;
     const origY = cue.y ?? 0.73;
+    let pushedUndo = false;
 
     const onMove = (ev) => {
+      if (!pushedUndo && Math.hypot(ev.clientX - startX, ev.clientY - startY) > 2) {
+        pushUndoSnapshot('자막 위치 이동');
+        pushedUndo = true;
+      }
       let nx = origX + (ev.clientX - startX) / stageRect.width;
       let ny = origY + (ev.clientY - startY) / stageRect.height;
       nx = Math.max(0.08, Math.min(0.92, nx));
@@ -1367,9 +1726,14 @@ function attachClipInteract(el, item) {
     const origSrcStart = item.srcStart;
     const origSrcEnd = item.srcEnd;
     const mediaDur = state.mediaMap.get(item.clip.mediaId)?.duration || origSrcEnd;
+    let pushedUndo = false;
 
     const onMove = (ev) => {
       ev.preventDefault();
+      if (!pushedUndo && Math.abs(ev.clientX - startX) > 2) {
+        pushUndoSnapshot('클립 길이 조절');
+        pushedUndo = true;
+      }
       const dtTl = (ev.clientX - startX) / state.pxPerSec;
       const dtSrc = dtTl * item.spd;
       if (edge === 'left') {
@@ -1389,6 +1753,7 @@ function attachClipInteract(el, item) {
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
       window.removeEventListener('pointercancel', onUp);
+      invalidateStandbyPrebuffer();
       state.currentTime = Math.min(totalTimelineDuration(), state.currentTime);
       renderTimeline();
       renderClipList();
@@ -1432,9 +1797,14 @@ function attachCueBlockInteract(blk, cue) {
     const origStart = cue.start;
     const origEnd = cue.end;
     const dur = totalTimelineDuration();
+    let pushedUndo = false;
 
     const onMove = (ev) => {
       ev.preventDefault();
+      if (!pushedUndo && Math.abs(ev.clientX - startX) > 2) {
+        pushUndoSnapshot('자막 타이밍 조절');
+        pushedUndo = true;
+      }
       const dt = (ev.clientX - startX) / state.pxPerSec;
       if (edge === 'left') {
         cue.start = Number(Math.max(0, Math.min(origEnd - 0.1, origStart + dt)).toFixed(2));
@@ -1541,6 +1911,8 @@ function renderClipList() {
 function moveClip(idx, dir) {
   const target = idx + dir;
   if (target < 0 || target >= state.clips.length) return;
+  pushUndoSnapshot('클립 순서 변경');
+  invalidateStandbyPrebuffer();
   const tmp = state.clips[idx];
   state.clips[idx] = state.clips[target];
   state.clips[target] = tmp;
@@ -1572,6 +1944,8 @@ function splitClipAtPlayhead() {
     splitAtMid = true;
   }
 
+  pushUndoSnapshot('클립 분할');
+  invalidateStandbyPrebuffer();
   const splitPt = Number(srcTime.toFixed(2));
   const second = {
     ...item.clip,
@@ -1601,6 +1975,8 @@ function trimClipToPlayhead(side) {
       toast('타임라인을 자를 위치(클립 안쪽)로 이동한 뒤 눌러 주세요.');
       return;
     }
+    pushUndoSnapshot('클립 앞 자르기');
+    invalidateStandbyPrebuffer();
     item.clip.srcStart = Number(srcTime.toFixed(2));
     state.selectedClipId = item.clip.id;
     setTimelineTime(item.tlStart, { syncScroll: true });
@@ -1610,6 +1986,8 @@ function trimClipToPlayhead(side) {
       toast('타임라인을 자를 위치(클립 안쪽)로 이동한 뒤 눌러 주세요.');
       return;
     }
+    pushUndoSnapshot('클립 뒤 자르기');
+    invalidateStandbyPrebuffer();
     item.clip.srcEnd = Number(srcTime.toFixed(2));
     state.selectedClipId = item.clip.id;
     setTimelineTime(Math.min(state.currentTime, totalTimelineDuration()), { syncScroll: true });
@@ -1627,6 +2005,8 @@ function deleteSelectedClip() {
   }
   const idx = state.clips.findIndex((c) => c.id === state.selectedClipId);
   if (idx < 0) return;
+  pushUndoSnapshot('클립 삭제');
+  invalidateStandbyPrebuffer();
   state.clips.splice(idx, 1);
   state.selectedClipId = state.clips[Math.min(idx, state.clips.length - 1)].id;
   setTimelineTime(Math.min(state.currentTime, totalTimelineDuration()), { syncScroll: true });
@@ -1642,6 +2022,8 @@ async function appendVideosToCurrentProject(fileList) {
   pauseTimeline();
   setBusy(true, `영상 ${files.length}개 불러와 합치는 중...`);
   try {
+    pushUndoSnapshot('영상 합치기');
+    invalidateStandbyPrebuffer();
     let added = 0;
     for (const file of files) {
       const meta = await probeVideoBlob(file);
@@ -1724,6 +2106,8 @@ function applySpeedToSelected(newSpd) {
   const clamped = Number(Math.max(0.5, Math.min(10.0, Number(newSpd) || 1)).toFixed(1));
   if (Math.abs((clip.speed || 1) - clamped) < 0.01) return;
 
+  pushUndoGesture('speed_' + clip.id, '배속 변경');
+  invalidateStandbyPrebuffer();
   pauseTimeline();
   const oldLayout = getClipLayout();
   clip.speed = clamped;
@@ -1739,6 +2123,8 @@ function applySpeedToSelected(newSpd) {
 
 function applySpeedToAll(newSpd) {
   const clamped = Number(Math.max(0.5, Math.min(10.0, Number(newSpd) || 1)).toFixed(1));
+  pushUndoSnapshot('전체 배속 변경');
+  invalidateStandbyPrebuffer();
   pauseTimeline();
   const oldLayout = getClipLayout();
   state.clips.forEach((c) => { c.speed = clamped; });
@@ -1812,14 +2198,6 @@ function runAutoCrop() {
   }
 
   pauseTimeline();
-  // Save original uncropped clips & cues once so user can always restore
-  if (!state.project.autoCropBackup) {
-    state.project.autoCropBackup = {
-      clips: state.clips.map((c) => ({ ...c })),
-      cues: state.cues.map((c) => ({ ...c })),
-    };
-  }
-
   const { items } = getClipLayout();
   const newClips = [];
 
@@ -1848,6 +2226,17 @@ function runAutoCrop() {
   if (!newClips.length) {
     toast('크롭할 유효 클립 구간이 없습니다.');
     return;
+  }
+
+  pushUndoSnapshot('자동 크롭');
+  invalidateStandbyPrebuffer();
+
+  // Save original uncropped clips & cues once so user can always restore
+  if (!state.project.autoCropBackup) {
+    state.project.autoCropBackup = {
+      clips: state.clips.map((c) => ({ ...c })),
+      cues: state.cues.map((c) => ({ ...c })),
+    };
   }
 
   // Exact timestamp remapping from old timeline -> new compressed timeline
@@ -1893,6 +2282,8 @@ function runAutoCrop() {
 function undoAutoCrop() {
   const bk = state.project?.autoCropBackup;
   if (!bk) return;
+  pushUndoSnapshot('크롭 원본 복원');
+  invalidateStandbyPrebuffer();
   pauseTimeline();
   state.clips = bk.clips.map((c) => ({ ...c }));
   state.cues = bk.cues.map((c) => ({ ...c }));
@@ -2005,6 +2396,7 @@ function renderOrderList() {
 function reorderCue(idx, dir) {
   const target = idx + dir;
   if (target < 0 || target >= state.cues.length) return;
+  pushUndoSnapshot('자막 순서 변경');
   const a = state.cues[idx];
   const b = state.cues[target];
 
@@ -2028,6 +2420,7 @@ function reorderCue(idx, dir) {
 
 function addNewCueAtPlayhead() {
   pauseTimeline();
+  pushUndoSnapshot('자막 추가');
   const dur = totalTimelineDuration();
   const now = Number((state.currentTime || 0).toFixed(2));
   const end = Number(Math.min(dur, now + 1.8).toFixed(2));
@@ -2289,6 +2682,23 @@ $('#zoomOutBtn').addEventListener('click', () => {
 });
 
 // ── TRANSPORT CONTROLS ──
+$('#undoBtn')?.addEventListener('click', performUndo);
+$('#redoBtn')?.addEventListener('click', performRedo);
+window.addEventListener('keydown', (e) => {
+  if (!state.project) return;
+  const tag = document.activeElement?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+  if ((e.metaKey || e.ctrlKey) && !e.altKey) {
+    const k = e.key.toLowerCase();
+    if (k === 'z' && !e.shiftKey) {
+      e.preventDefault();
+      performUndo();
+    } else if ((k === 'z' && e.shiftKey) || k === 'y') {
+      e.preventDefault();
+      performRedo();
+    }
+  }
+});
 $('#playPauseBtn').addEventListener('click', () => {
   if (state.isPlaying) pauseTimeline();
   else playTimeline();
@@ -2396,6 +2806,7 @@ $$('.ins-tab').forEach((t) => t.addEventListener('click', () => switchInspectorT
 $('#cueTextInput').addEventListener('input', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoGesture('text_' + c.id, '자막 문구 수정');
   c.text = e.target.value;
   renderLiveSubtitles();
   renderTimeline();
@@ -2407,6 +2818,7 @@ $('#cueTextInput').addEventListener('input', (e) => {
 $('#dupCueBtn').addEventListener('click', () => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoSnapshot('자막 복제');
   const dur = totalTimelineDuration();
   const len = Math.max(0.4, c.end - c.start);
   const ns = Math.min(dur - 0.25, c.end + 0.08);
@@ -2427,6 +2839,7 @@ $('#dupCueBtn').addEventListener('click', () => {
 $('#delCueBtn').addEventListener('click', () => {
   const idx = state.cues.findIndex((c) => c.id === state.selectedCueId);
   if (idx < 0) return;
+  pushUndoSnapshot('자막 삭제');
   state.cues.splice(idx, 1);
   state.cues.forEach((c, i) => { c.z = i; });
   state.selectedCueId = state.cues[Math.min(idx, state.cues.length - 1)]?.id || null;
@@ -2456,6 +2869,7 @@ $('#tightenSoundBtn').addEventListener('click', async () => {
     toast('영상에서 충분한 소리 신호가 감지되지 않아 기존 자막을 유지했습니다.');
     return;
   }
+  pushUndoSnapshot('소리 구간 맞춤');
   state.cues = tightened;
   state.selectedCueId = tightened[0]?.id || null;
   renderAllEditorViews();
@@ -2474,6 +2888,7 @@ $('#retranscribeBtn').addEventListener('click', async () => {
 $('#cueSizeRange').addEventListener('input', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoGesture('size_' + c.id, '글자 크기');
   c.size = Number(e.target.value);
   $('#cueSizeVal').textContent = Math.round(c.size);
   renderLiveSubtitles();
@@ -2484,6 +2899,7 @@ $$('#colorSwatches .swatch').forEach((sw) => {
   sw.addEventListener('click', () => {
     const c = selectedCue();
     if (!c) return;
+    pushUndoSnapshot('글자 색상');
     c.color = sw.dataset.color;
     $('#cueColorPicker').value = c.color;
     $$('#colorSwatches .swatch').forEach((x) => x.classList.toggle('active', x === sw));
@@ -2495,6 +2911,7 @@ $$('#colorSwatches .swatch').forEach((sw) => {
 $('#cueColorPicker').addEventListener('input', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoGesture('color_' + c.id, '글자 색상');
   c.color = e.target.value;
   $$('#colorSwatches .swatch').forEach((x) =>
     x.classList.toggle('active', x.dataset.color.toLowerCase() === c.color.toLowerCase())
@@ -2506,6 +2923,7 @@ $('#cueColorPicker').addEventListener('input', (e) => {
 $('#cueStrokeColor').addEventListener('input', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoGesture('stroke_color_' + c.id, '외곽선 색상');
   c.stroke_color = e.target.value;
   renderLiveSubtitles();
   scheduleSave();
@@ -2514,6 +2932,7 @@ $('#cueStrokeColor').addEventListener('input', (e) => {
 $('#cueStrokeRange').addEventListener('input', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoGesture('stroke_width_' + c.id, '외곽선 두께');
   c.stroke_width = Number(e.target.value);
   $('#cueStrokeVal').textContent = c.stroke_width <= 0 ? '없음' : c.stroke_width.toFixed(2);
   renderLiveSubtitles();
@@ -2523,6 +2942,7 @@ $('#cueStrokeRange').addEventListener('input', (e) => {
 $('#cueBgToggle').addEventListener('change', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoSnapshot('배경 박스');
   c.bg_enabled = e.target.checked;
   $('#cueBgControls').classList.toggle('hidden', !c.bg_enabled);
   renderLiveSubtitles();
@@ -2532,6 +2952,7 @@ $('#cueBgToggle').addEventListener('change', (e) => {
 $('#cueBgColor').addEventListener('input', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoGesture('bg_color_' + c.id, '배경 색상');
   c.bg_color = e.target.value;
   renderLiveSubtitles();
   scheduleSave();
@@ -2540,6 +2961,7 @@ $('#cueBgColor').addEventListener('input', (e) => {
 $('#cueBgAlpha').addEventListener('input', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoGesture('bg_alpha_' + c.id, '배경 투명도');
   c.bg_alpha = Number(e.target.value);
   $('#cueBgAlphaVal').textContent = `${Math.round(c.bg_alpha * 100)}%`;
   renderLiveSubtitles();
@@ -2549,6 +2971,7 @@ $('#cueBgAlpha').addEventListener('input', (e) => {
 $('#applyStyleAllBtn').addEventListener('click', () => {
   const cur = selectedCue();
   if (!cur) return;
+  pushUndoSnapshot('전체 스타일 적용');
   state.cues.forEach((c) => {
     c.font = cur.font;
     c.size = cur.size;
@@ -2568,6 +2991,7 @@ $('#applyStyleAllBtn').addEventListener('click', () => {
 $('#cuePosX').addEventListener('input', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoGesture('pos_x_' + c.id, '자막 위치');
   c.x = Number(e.target.value);
   syncPosSliders();
   renderLiveSubtitles();
@@ -2576,6 +3000,7 @@ $('#cuePosX').addEventListener('input', (e) => {
 $('#cuePosY').addEventListener('input', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoGesture('pos_y_' + c.id, '자막 위치');
   c.y = Number(e.target.value);
   syncPosSliders();
   renderLiveSubtitles();
@@ -2585,6 +3010,7 @@ $$('#posPresets .chip-btn[data-y]').forEach((btn) => {
   btn.addEventListener('click', () => {
     const c = selectedCue();
     if (!c) return;
+    pushUndoSnapshot('자막 위치');
     c.x = Number(btn.dataset.x);
     c.y = Number(btn.dataset.y);
     syncPosSliders();
@@ -2595,6 +3021,7 @@ $$('#posPresets .chip-btn[data-y]').forEach((btn) => {
 $('#centerXBtn').addEventListener('click', () => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoSnapshot('자막 가운데 정렬');
   c.x = 0.5;
   syncPosSliders();
   renderLiveSubtitles();
@@ -2603,6 +3030,7 @@ $('#centerXBtn').addEventListener('click', () => {
 $('#applyPosAllBtn').addEventListener('click', () => {
   const cur = selectedCue();
   if (!cur) return;
+  pushUndoSnapshot('전체 위치 적용');
   state.cues.forEach((c) => { c.x = cur.x; c.y = cur.y; });
   renderLiveSubtitles();
   scheduleSave();
@@ -2613,6 +3041,7 @@ $('#applyPosAllBtn').addEventListener('click', () => {
 $('#cueStartInput').addEventListener('change', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoSnapshot('자막 시작 시간');
   c.start = Number(Math.max(0, Math.min(c.end - 0.1, Number(e.target.value || 0))).toFixed(2));
   syncTimingInputs();
   renderTimeline();
@@ -2624,6 +3053,7 @@ $('#cueStartInput').addEventListener('change', (e) => {
 $('#cueEndInput').addEventListener('change', (e) => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoSnapshot('자막 종료 시간');
   c.end = Number(Math.min(totalTimelineDuration(), Math.max(c.start + 0.1, Number(e.target.value || 0.5))).toFixed(2));
   syncTimingInputs();
   renderTimeline();
@@ -2636,6 +3066,7 @@ $$('.nudge-btn').forEach((btn) => {
   btn.addEventListener('click', () => {
     const c = selectedCue();
     if (!c) return;
+    pushUndoSnapshot('자막 타이밍 미세조절');
     const field = btn.dataset.field;
     const delta = Number(btn.dataset.delta);
     const dur = totalTimelineDuration();
@@ -2655,6 +3086,7 @@ $$('.nudge-btn').forEach((btn) => {
 $('#setStartNowBtn').addEventListener('click', () => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoSnapshot('자막 시작 위치 맞춤');
   const t = Number((state.currentTime || 0).toFixed(2));
   c.start = Math.min(t, c.end - 0.1);
   if (c.end <= c.start + 0.1) c.end = Math.min(totalTimelineDuration(), c.start + 1.0);
@@ -2668,6 +3100,7 @@ $('#setStartNowBtn').addEventListener('click', () => {
 $('#setEndNowBtn').addEventListener('click', () => {
   const c = selectedCue();
   if (!c) return;
+  pushUndoSnapshot('자막 종료 위치 맞춤');
   const t = Number((state.currentTime || 0).toFixed(2));
   c.end = Math.max(c.start + 0.1, Math.min(totalTimelineDuration(), t));
   syncTimingInputs();
@@ -2679,6 +3112,7 @@ $('#setEndNowBtn').addEventListener('click', () => {
 });
 
 function shiftAll(delta) {
+  pushUndoSnapshot('전체 타이밍 이동');
   const dur = totalTimelineDuration();
   state.cues.forEach((c) => {
     const len = c.end - c.start;
@@ -3066,6 +3500,8 @@ $('#shareVideoBtn').addEventListener('click', async () => {
   $('#applyZoomAllBtn').addEventListener('click', () => {
     const clip = getActiveClipAtPlayhead();
     if (!clip) return;
+    pushUndoSnapshot('전체 화면 확대 적용');
+    invalidateStandbyPrebuffer();
     const s = Number(clip.scale) || 1;
     const px = Number(clip.panX) || 0;
     const py = Number(clip.panY) || 0;

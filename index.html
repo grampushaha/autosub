@@ -113,7 +113,8 @@
       <div class="video-viewport" id="videoViewport">
         <div class="overlay-stage" id="overlayStage">
           <div class="video-frame-clip" id="videoFrameClip" title="터치해서 화면 확대/축소 및 이동">
-            <video id="videoPlayer" playsinline preload="auto"></video>
+            <video id="videoPlayer" class="stage-vid active" playsinline preload="auto"></video>
+            <video id="videoPlayerB" class="stage-vid" playsinline preload="auto"></video>
           </div>
           <!-- CapCut white frame border + 4 corner zoom handles -->
           <div class="video-select-box hidden" id="videoSelectBox">
@@ -145,12 +146,14 @@
       <div class="transport-bar">
         <div class="time-display" id="timeDisplay"><b>00:00.0</b> / 00:00.0</div>
         <div class="transport-center">
+          <button type="button" class="t-btn hist-btn" id="undoBtn" aria-label="실행 취소" title="실행 취소 (Ctrl+Z)" disabled>↶</button>
           <button type="button" class="t-btn play" id="playPauseBtn" aria-label="재생/일시정지">▶</button>
+          <button type="button" class="t-btn hist-btn" id="redoBtn" aria-label="다시 실행" title="다시 실행 (Ctrl+Shift+Z)" disabled>↷</button>
         </div>
         <div class="transport-right">
-          <button type="button" class="t-btn" id="stepBackBtn" aria-label="0.5초 뒤로">-0.5s</button>
-          <button type="button" class="t-btn" id="stepFwdBtn" aria-label="0.5초 앞으로">+0.5s</button>
-          <button type="button" class="t-btn add-cue" id="quickAddCueBtn">+ 자막</button>
+          <button type="button" class="t-btn" id="stepBackBtn" aria-label="0.5초 뒤로">-0.5</button>
+          <button type="button" class="t-btn" id="stepFwdBtn" aria-label="0.5초 앞으로">+0.5</button>
+          <button type="button" class="t-btn add-cue" id="quickAddCueBtn">+자막</button>
         </div>
       </div>
     </section>
