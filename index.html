@@ -3,15 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
-  <title>AutoSub — 캡컷 스타일 24시간 무료 AI 영상·자막 편집기</title>
-  <meta name="description" content="여러 영상 합치기, 0.5x~10x 배속, 소리 구간 자동 자막, 자막 구간 자동 크롭까지 모바일에서 24시간 무료로 편집하는 캡컷 스타일 웹앱">
-  <link rel="manifest" href="./manifest.json">
-  <meta name="theme-color" content="#000000">
+  <title>VeloCut — AI 영상·자막 스튜디오</title>
+  <meta name="description" content="AI 자동 자막, 여러 영상 합치기, 자동 크롭, 화면 확대·이동, 0.5x~10x 배속 조절까지 모바일에서 24시간 무료로 편집하는 올인원 영상 편집기">
+  <link rel="manifest" href="./manifest.json?v=9">
+  <meta name="theme-color" content="#07090e">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <meta name="apple-mobile-web-app-title" content="AutoSub">
-  <link rel="icon" type="image/png" href="./icon-192.png">
-  <link rel="apple-touch-icon" href="./icon-192.png">
+  <meta name="apple-mobile-web-app-title" content="VeloCut">
+  <link rel="icon" type="image/png" href="./icon-192.png?v=9">
+  <link rel="apple-touch-icon" sizes="180x180" href="./apple-touch-icon.png?v=9">
   <link rel="stylesheet" href="./styles.css">
   <style id="dynamicFontStyles"></style>
 </head>
@@ -21,7 +21,7 @@
     <div class="app-bar-left">
       <button type="button" class="icon-btn" id="openDrawerBtn" aria-label="프로젝트 목록">☰</button>
       <div class="title-wrap">
-        <h1 id="projectTitle">AutoSub</h1>
+        <h1 id="projectTitle">VeloCut</h1>
         <span class="save-badge" id="saveBadge">24시간 무료 · 로컬 저장</span>
       </div>
     </div>
@@ -48,9 +48,15 @@
   <main class="home-screen" id="homeScreen">
     <section class="upload-hero">
       <div class="hero-copy">
-        <span class="hero-badge">● 캡컷 스타일 · 24시간 무료 · 서버 전송 없음</span>
+        <div class="hero-brand-row">
+          <img class="hero-app-icon" src="./icon-192.png?v=9" alt="VeloCut 아이콘">
+          <div class="hero-brand-meta">
+            <span class="hero-brand-name">VeloCut</span>
+            <span class="hero-badge">● AI 영상·자막 스튜디오 · 24시간 무료</span>
+          </div>
+        </div>
         <h2>새 프로젝트</h2>
-        <p>영상 1개 또는 여러 개를 한 번에 골라 합치고, 배속(0.5x~10x)·소리 구간 자동 자막·자막 구간 자동 크롭까지 바로 편집하세요.</p>
+        <p>영상 합치기, 자동 자막, 자막 구간 자동 크롭, 프레임 확대·이동, 0.5x~10x 배속 조절까지 한 번에 편집하세요.</p>
       </div>
 
       <form id="uploadForm" class="upload-form">
@@ -629,8 +635,8 @@
         <p class="done-note" id="exportDoneNote">완성되었습니다!</p>
         <button type="button" class="dl-link share hidden" id="shareVideoBtn">공유 / 갤러리 저장</button>
         <div class="export-dl-grid">
-          <a class="dl-link primary" id="dlVideoBtn" href="#" download="autosub.mp4">영상 저장</a>
-          <a class="dl-link" id="dlSrtBtn" href="#" download="autosub.srt">자막 파일 (.srt)</a>
+          <a class="dl-link primary" id="dlVideoBtn" href="#" download="velocut.mp4">영상 저장</a>
+          <a class="dl-link" id="dlSrtBtn" href="#" download="velocut.srt">자막 파일 (.srt)</a>
         </div>
       </div>
     </div>

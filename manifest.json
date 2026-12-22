@@ -1,22 +1,22 @@
 {
-  "name": "AutoSub 자막 스튜디오",
-  "short_name": "AutoSub",
-  "description": "갤러리 영상에 AI 자동 자막을 생성하고 캡컷처럼 자막별 글꼴·크기·위치·타이밍·순서를 편집해 저장하는 24시간 상시 모바일 웹앱",
+  "name": "VeloCut — AI 영상·자막 스튜디오",
+  "short_name": "VeloCut",
+  "description": "AI 자동 자막, 여러 영상 합치기, 자동 크롭, 화면 확대·이동, 0.5x~10x 배속 조절까지 모바일에서 바로 편집하는 24시간 무료 영상 편집기",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "orientation": "portrait",
-  "background_color": "#0b0d11",
-  "theme_color": "#0b0d11",
+  "background_color": "#07090e",
+  "theme_color": "#07090e",
   "icons": [
     {
-      "src": "./icon-192.png",
+      "src": "./icon-192.png?v=9",
       "sizes": "192x192",
       "type": "image/png",
       "purpose": "any maskable"
     },
     {
-      "src": "./icon-512.png",
+      "src": "./icon-512.png?v=9",
       "sizes": "512x512",
       "type": "image/png",
       "purpose": "any maskable"

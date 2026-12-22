@@ -393,7 +393,7 @@ function uid() {
 }
 
 function safeFilename(title) {
-  return String(title || 'autosub').replace(/[^0-9A-Za-z가-힣_-]+/g, '_').slice(0, 40) || 'autosub';
+  return String(title || 'velocut').replace(/[^0-9A-Za-z가-힣_-]+/g, '_').slice(0, 40) || 'velocut';
 }
 
 function setBusy(on, msg = '') {
@@ -614,7 +614,7 @@ function showHome() {
   pauseTimeline();
   $('#homeScreen').classList.remove('hidden');
   $('#editorScreen').classList.add('hidden');
-  $('#projectTitle').textContent = 'AutoSub';
+  $('#projectTitle').textContent = 'VeloCut';
   $('#saveBadge').textContent = '24시간 무료 · 로컬 저장';
   $('#saveBadge').classList.remove('saved');
   $('#openExportBtn').disabled = true;
@@ -3272,7 +3272,7 @@ $('#shareVideoBtn').addEventListener('click', async () => {
   if (!state.lastExportFile || !navigator.share) return;
   try {
     await navigator.share({
-      title: state.project?.title || 'AutoSub 완성 영상',
+      title: state.project?.title || 'VeloCut 완성 영상',
       files: [state.lastExportFile],
     });
   } catch (err) {
