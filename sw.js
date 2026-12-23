@@ -1,4 +1,4 @@
-const CACHE = 'velocut-static-v9';
+const CACHE = 'velocut-static-v10';
 const ASSETS = ['./', './index.html', './styles.css', './asr.js', './exporter.js', './app.js', './manifest.json', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 
 self.addEventListener('install', (e) => {

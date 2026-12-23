@@ -2357,7 +2357,7 @@ function syncTimingInputs() {
   $('#cueDurLabel').textContent = `${Math.max(0, c.end - c.start).toFixed(2)}초`;
 }
 
-// ── ORDER LIST & REORDER (▲ / ▼) ──
+// ── ORDER LIST & REORDER (▲ / ▼) & DELETE (✕) ──
 function renderOrderList() {
   const box = $('#cueOrderList');
   if (!state.cues.length) {
@@ -2373,24 +2373,44 @@ function renderOrderList() {
       <div class="order-btns">
         <button type="button" class="order-btn move-up" data-idx="${idx}" ${idx === 0 ? 'disabled' : ''} aria-label="위로 이동">▲</button>
         <button type="button" class="order-btn move-dn" data-idx="${idx}" ${idx === state.cues.length - 1 ? 'disabled' : ''} aria-label="아래로 이동">▼</button>
+        <button type="button" class="order-btn danger delete-cue" data-id="${esc(c.id)}" aria-label="자막 삭제" title="자막 삭제">✕</button>
       </div>
     </div>
   `).join('');
 
-  $$('.cue-row').forEach((row) => {
+  box.querySelectorAll('.cue-row').forEach((row) => {
     row.addEventListener('click', (e) => {
       if (e.target.closest('.order-btn')) return;
       selectCue(row.dataset.id, true);
     });
   });
-  $$('.move-up').forEach((btn) => btn.addEventListener('click', (e) => {
+  box.querySelectorAll('.move-up').forEach((btn) => btn.addEventListener('click', (e) => {
     e.stopPropagation();
     reorderCue(Number(btn.dataset.idx), -1);
   }));
-  $$('.move-dn').forEach((btn) => btn.addEventListener('click', (e) => {
+  box.querySelectorAll('.move-dn').forEach((btn) => btn.addEventListener('click', (e) => {
     e.stopPropagation();
     reorderCue(Number(btn.dataset.idx), 1);
   }));
+  box.querySelectorAll('.delete-cue').forEach((btn) => btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    deleteCueById(btn.dataset.id);
+  }));
+}
+
+function deleteCueById(cueId) {
+  const idx = state.cues.findIndex((c) => c.id === cueId);
+  if (idx < 0) return;
+  const wasSelected = state.selectedCueId === cueId;
+  pushUndoSnapshot('자막 삭제');
+  state.cues.splice(idx, 1);
+  state.cues.forEach((c, i) => { c.z = i; });
+  if (wasSelected) {
+    state.selectedCueId = state.cues[Math.min(idx, state.cues.length - 1)]?.id || null;
+  }
+  renderAllEditorViews();
+  scheduleSave();
+  toast('자막을 삭제했습니다.');
 }
 
 function reorderCue(idx, dir) {
@@ -2837,15 +2857,8 @@ $('#dupCueBtn').addEventListener('click', () => {
 });
 
 $('#delCueBtn').addEventListener('click', () => {
-  const idx = state.cues.findIndex((c) => c.id === state.selectedCueId);
-  if (idx < 0) return;
-  pushUndoSnapshot('자막 삭제');
-  state.cues.splice(idx, 1);
-  state.cues.forEach((c, i) => { c.z = i; });
-  state.selectedCueId = state.cues[Math.min(idx, state.cues.length - 1)]?.id || null;
-  renderAllEditorViews();
-  scheduleSave();
-  toast('자막을 삭제했습니다.');
+  if (!state.selectedCueId) return;
+  deleteCueById(state.selectedCueId);
 });
 
 $('#tightenSoundBtn').addEventListener('click', async () => {

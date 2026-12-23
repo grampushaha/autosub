@@ -1170,6 +1170,11 @@ input[type="color"] {
   font-size: 11px; cursor: pointer; display: grid; place-items: center;
 }
 .order-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+.order-btn.danger {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+  margin-left: 4px;
+}
 
 /* FONT & STYLE CONTROLS */
 .ctrl-group { display: flex; flex-direction: column; gap: 5px; }
